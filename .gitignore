@@ -7,6 +7,7 @@
 !/tests/
 !/tests/test_router.py
 !/tests/test_dispatch.py
+!/tests/test_chatgpt.mjs
 
 !/.agents/
 !/.agents/skills/
@@ -18,11 +19,16 @@
 !/.agents/skills/route-assistant/scripts/
 !/.agents/skills/route-assistant/scripts/route.py
 !/.agents/skills/route-assistant/scripts/dispatch.py
+!/.agents/skills/route-assistant/scripts/chatgpt.mjs
 !/.claude/
 !/.claude/skills/
 !/.claude/skills/route-assistant
 
 # Keep these excluded even if a directory is opened up later.
+.route-assistant-chatgpt/
+account-*.json
+host.json
+*.patch
 .env
 .env.*
 *.env

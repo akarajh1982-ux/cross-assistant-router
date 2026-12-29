@@ -1,6 +1,9 @@
 """In-memory transport fixtures only. No provider processes, sign-ins or sockets."""
 import importlib.util
 import json
+import os
+import tempfile
+import signal
 from pathlib import Path
 import unittest
 from unittest.mock import patch, Mock
@@ -10,25 +13,18 @@ spec = importlib.util.spec_from_file_location("dispatcher", ROOT / ".agents/skil
 dispatch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dispatch)
 PROMPT = "Count the imaginary stars A and B."
-BINARY = "/fixture/bin/copilot"
 ANSWER = "Two imaginary stars."
-TARGETS = {"openai-api": "chatgpt", "chatgpt-plan": "chatgpt", "anthropic-api": "claude",
-           "workiq": "m365", "graph-beta": "m365", "github-cli": "github-cli"}
+TARGETS = {"openai-api": "chatgpt", "chatgpt-plan": "chatgpt", "anthropic-api": "claude"}
 
 
 def request(name):
-    data = dict(adapter=name, account="demo", task=dict(kind="general", allow=[TARGETS[name]],
-                                                       prompt=PROMPT, data="synthetic"))
-    if TARGETS[name] == "m365":
-        data["task"]["kind"] = "work"
-    else:
-        data["model"] = "fictional-model"
-    return data
+    return dict(adapter=name, account="demo", model="fictional-model",
+                task=dict(kind="general", allow=[TARGETS[name]], prompt=PROMPT, data="synthetic"))
 
 
 def response(body, status=200):
     data = body if isinstance(body, bytes) else json.dumps(body).encode()
-    return Mock(status=status, read=Mock(return_value=data))
+    return Mock(status=status, getheader=Mock(return_value=None), read=Mock(return_value=data))
 
 
 class Dispatch(unittest.TestCase):
@@ -59,9 +55,9 @@ class Dispatch(unittest.TestCase):
     def approved(self, name):
         self.confirm.return_value = "SEND ONCE " + name + " demo"
         # Inert literal fixtures to exercise input format checks. All transports are mocked.
-        prefix = {"github-cli": "github_pat_", "openai-api": "sk-"}.get(name, "")
+        prefix = {"openai-api": "sk-", "anthropic-api":"sk-ant-api03-"}.get(name, "")
         self.credential.return_value = prefix + "fixture-only"
-        result = dispatch.execute(request(name), BINARY if name == "github-cli" else None, live=True)
+        result = dispatch.execute(request(name), live=True)
         self.confirm.assert_called_once()
         self.credential.assert_called_once()
         preview = self.display.call_args.args[0]
@@ -85,10 +81,168 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(self.conn.close.call_count, len(paths))
         return bodies[-1], calls[-1].kwargs["headers"]
 
+    def test_saved_alias_needs_two_approvals_and_never_falls_back(self):
+        data = request("chatgpt-plan")
+        with patch.object(dispatch, "stored_access", side_effect=FileNotFoundError) as read:
+            self.assertFalse(dispatch.execute(data, saved=True)["sent"])
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.execute(request("openai-api"), saved=True, live=True)
+            for choices in (["NO"], ["SEND ONCE chatgpt-plan demo", "NO"]):
+                self.confirm.side_effect = choices
+                with self.assertRaises(dispatch.Blocked):
+                    dispatch.execute(data, saved=True, live=True)
+            read.assert_not_called()
+            self.confirm.side_effect = ["SEND ONCE chatgpt-plan demo", "USE SAVED demo"]
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.execute(data, saved=True, live=True)
+            read.assert_called_once_with("demo")
+        self.https.assert_not_called()
+        self.credential.assert_not_called()
+
+    def test_saved_registration_is_bound_and_expires(self):
+        data = dict(alias="demo", issuer="https://auth.openai.com", subject="fictional-user",
+                    client_id="fixture-client", ext_agent_host_id="urn:uuid:00000000-0000-4000-8000-000000000000", token_type="Bearer",
+                    scopes="openid email profile offline_access resource.invoke chatgpt.tokens.use.direct".split(),
+                    saved_at=10, expires_at=200, access_token="fixture-only", id_token="mock-id", refresh_token="mock-renew")
+        host = dict(id="urn:uuid:00000000-0000-4000-8000-000000000000")
+        self.assertEqual(dispatch.checked_access("demo",host,data,20), "fixture-only")
+        for changes in [dict(alias="other"),dict(issuer="elsewhere"),dict(client_id="dynamic_agent_client"),
+                        dict(ext_agent_host_id="other"),dict(scopes=["openid"]),dict(expires_at=80)]:
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.checked_access("demo",host,dict(data,**changes),20)
+
+    def test_saved_plan_uses_only_selected_registration_once(self):
+        self.confirm.side_effect = ["SEND ONCE chatgpt-plan demo", "USE SAVED demo"]
+        self.conn.getresponse.return_value = response(
+            b'data: {"type":"response.output_text.delta","delta":"mock answer"}\n\n'
+            b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+        with patch.object(dispatch,"stored_access",return_value="fixture-only") as read:
+            result = dispatch.execute(request("chatgpt-plan"), saved=True, live=True)
+            read.assert_called_once_with("demo")
+        self.assertEqual(result["answer"],"mock answer")
+        self.assertNotIn("fixture-only",json.dumps(result))
+        self.credential.assert_not_called()
+        self.calls("api.openai.com",["/v1/responses"])
+
+    def test_no_secrets_in_preview_or_approval(self):
+        for prompt in ["Bearer fixture-only", "refresh_token=example", "id_token=example",
+                       "code_verifier: mock", "-----BEGIN " + "PRIVATE KEY-----"]:
+            data = request("chatgpt-plan")
+            data["task"]["prompt"] = prompt
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.execute(data, live=True)
+        self.display.assert_not_called()
+        self.confirm.assert_not_called()
+        self.credential.assert_not_called()
+        self.https.assert_not_called()
+
+    def test_reject_secret_like_alias_or_model_before_approval(self):
+        for key in ("account", "model"):
+            data = request("openai-api")
+            data[key] = "sk-" + "synthetic-example"
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.execute(data, live=True)
+        self.display.assert_not_called()
+        self.confirm.assert_not_called()
+        self.credential.assert_not_called()
+        self.https.assert_not_called()
+
+    def test_tls_key_logging_blocks_before_approval(self):
+        with patch.dict(os.environ, {"SSLKEYLOGFILE": "example"}), self.assertRaises(dispatch.Blocked):
+            dispatch.execute(request("openai-api"), live=True)
+        self.credential.assert_not_called()
+        self.https.assert_not_called()
+
+    def test_cross_provider_material_is_blocked(self):
+        for name, fixture in [("chatgpt-plan","github_pat_example"),("chatgpt-plan","sk-example"),
+                              ("anthropic-api","sk-ant-admin-mock"),("anthropic-api","sk-example"),
+                              ("openai-api","sk-ant-example"),("chatgpt-plan","ghp_example")]:
+            self.confirm.return_value = "SEND ONCE " + name + " demo"
+            self.credential.return_value = fixture
+            with self.assertRaises(dispatch.Blocked):
+                dispatch.execute(request(name),live=True)
+        self.https.assert_not_called()
+
+    def test_saved_files_and_lock_in_synthetic_home(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            base = Path(tmp) / ".route-assistant-chatgpt"
+            base.mkdir(mode=0o700)
+            host = base / "host.json"
+            account = base / "account-demo.json"
+            lock = base / ".lock"
+            for file in (host, account):
+                with os.fdopen(os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                    stream.write("{}")
+            with patch.object(dispatch, "checked_access", return_value="fixture") as validation:
+                self.assertEqual(dispatch.stored_access("demo"),"fixture")
+                self.assertFalse(lock.exists())
+                lock.mkdir()
+                with self.assertRaises(FileExistsError):
+                    dispatch.stored_access("demo")
+                self.assertTrue(lock.exists())
+                lock.rmdir()
+                account.unlink()
+                account.symlink_to(host)
+                with self.assertRaises(OSError):
+                    dispatch.stored_access("demo")
+                self.assertFalse(lock.exists())
+                account.unlink()
+                os.link(host,account)
+                with self.assertRaises(dispatch.Blocked):
+                    dispatch.stored_access("demo")
+                self.assertFalse(lock.exists())
+                validation.assert_called_once()
+
+    def test_deadline_interrupts_once_and_restores_handler(self):
+        original = signal.getsignal(signal.SIGALRM)
+        def stall():
+            signal.raise_signal(signal.SIGALRM)
+        self.conn.getresponse.side_effect = stall
+        result = self.approved("openai-api")
+        self.assertIsNone(result["sent"])
+        self.assertEqual(signal.getsignal(signal.SIGALRM),original)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL),(0,0))
+        self.calls("api.openai.com",["/v1/responses"])
+
+    def test_oversized_or_truncated_response_is_withheld(self):
+        for length, raw in [(None, b"x" * (dispatch.LIMIT + 1)), ("7", b"{}"),
+                            (str(dispatch.LIMIT + 1), b""), ("-2", b"{}")]:
+            reply = response(raw)
+            reply.getheader.return_value = length
+            self.conn.getresponse.return_value = reply
+            with self.assertRaises(dispatch.Failed):
+                dispatch.post("example.invalid", "/", {}, {})
+        self.assertEqual(self.conn.close.call_count, 4)
+
+    def test_incomplete_completion_event_returns_no_text(self):
+        self.conn.getresponse.return_value = response(
+            b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+            b'data: {"type":"response.completed"}\n\n')
+        result = self.approved("chatgpt-plan")
+        self.assertIsNone(result["sent"])
+        self.assertNotIn("answer", result)
+        self.calls("api.openai.com", ["/v1/responses"])
+
+    def test_completion_with_failed_status_returns_no_text(self):
+        self.conn.getresponse.return_value = response(
+            b'data: {"type":"response.output_text.delta","delta":"partial"}\n\n'
+            b'data: {"type":"response.completed","response":{"status":"failed"}}\n\n')
+        result = self.approved("chatgpt-plan")
+        self.assertIsNone(result["sent"])
+        self.assertNotIn("answer", result)
+        self.calls("api.openai.com",["/v1/responses"])
+
+    def test_echoed_credential_not_returned(self):
+        self.conn.getresponse.return_value = response(dict(stop_reason="end_turn",
+            content=[dict(type="text",text="sk-ant-api03-" + "fixture-only")]))
+        result = self.approved("anthropic-api")
+        self.assertNotIn("answer", result)
+        self.assertIsNone(result["sent"])
+
     def test_all_previews_are_offline(self):
         self.assertEqual(set(dispatch.ADAPTERS), set(TARGETS))
         for name, target in TARGETS.items():
-            result = dispatch.execute(request(name), BINARY if name == "github-cli" else None)
+            result = dispatch.execute(request(name))
             self.assertIs(result["sent"], False)
             self.assertEqual(result["destination"], target)
         for mock in (self.run, self.https, self.credential, self.confirm):
@@ -107,12 +261,10 @@ class Dispatch(unittest.TestCase):
             data["task"].update(changes)
             with self.assertRaises(dispatch.Blocked):
                 dispatch.execute(data, live=True)
-        for name, changes in [("anthropic-api", dict(kind="artifact")), ("graph-beta", dict(data="public")),
-                              ("github-cli", dict(prompt="@hidden")), ("github-cli", dict(prompt="/login"))]:
-            data = request(name)
-            data["task"].update(changes)
-            with self.assertRaises(dispatch.Blocked):
-                dispatch.execute(data, BINARY if name == "github-cli" else None, live=True)
+        data = request("anthropic-api")
+        data["task"]["kind"] = "artifact"
+        with self.assertRaises(dispatch.Blocked):
+            dispatch.execute(data, live=True)
         for mock in (self.confirm, self.credential, self.run, self.https):
             mock.assert_not_called()
 
@@ -150,7 +302,7 @@ class Dispatch(unittest.TestCase):
         self.conn.getresponse.return_value = response(
             b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Two "}\n\n'
             b'data: {"type":"response.output_text.delta","delta":"imaginary stars."}\n\n'
-            b'data: {"type":"response.completed"}\n\n')
+            b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
         self.assertEqual(self.approved("chatgpt-plan")["answer"], ANSWER)
         body, headers = self.calls("api.openai.com", ["/v1/responses"])
         self.assertEqual(body, dict(model="fictional-model", stream=True, store=False,
@@ -172,60 +324,33 @@ class Dispatch(unittest.TestCase):
         body, headers = self.calls("api.anthropic.com", ["/v1/messages"])
         self.assertEqual(body, dict(model="fictional-model", max_tokens=1024,
                                     messages=[dict(role="user", content=PROMPT)]))
-        self.assertEqual(headers["x-api-key"], "fixture-only")
+        self.assertEqual(headers["x-api-key"], "sk-ant-api03-" + "fixture-only")
         self.assertIn("anthropic-version", headers)
         self.assertNotIn("Authorization", headers)
 
-    def microsoft(self, name, host, path):
-        self.conn.getresponse.side_effect = [
-            response(dict(id="synthetic-id", turnCount=0), 201),
-            response(dict(id="synthetic-id", turnCount=1, messages=[dict(text=PROMPT), dict(text=ANSWER)]))]
-        self.assertEqual(self.approved(name)["answer"], ANSWER)
-        body, headers = self.calls(host, [path, path + "/synthetic-id/chat"])
-        self.assertEqual(json.loads(self.conn.request.call_args_list[0].kwargs["body"]), {})
-        self.assertEqual(headers["Authorization"], "Bearer fixture-only")
-        self.assertEqual(body, dict(message=dict(text=PROMPT), locationHint=dict(timeZone="UTC"),
-                                    contextualResources=dict(webContext=dict(isWebEnabled=False))))
+    def test_manual_only_and_removed_routes_block_before_approval(self):
+        with patch.object(dispatch, "stored_access") as read:
+            for name in ("copilot", "github", "github-cli", "workiq", "graph-beta", "personal", "m365"):
+                with self.assertRaises(dispatch.Blocked):
+                    dispatch.execute(dict(request("openai-api"), adapter=name), live=True)
+            for name in TARGETS:
+                for kind in ("work", "github", "general", "research", "analysis"):
+                    data = request(name)
+                    data["task"].update(kind=kind, target="copilot", allow=["copilot", TARGETS[name]])
+                    with self.assertRaises(dispatch.Blocked):
+                        dispatch.execute(data, live=True, saved=name == "chatgpt-plan")
+            for spy in (read, self.display, self.confirm, self.credential, self.run, self.https):
+                spy.assert_not_called()
 
-    def test_workiq(self):
-        self.microsoft("workiq", "workiq.svc.cloud.microsoft", "/rest/conversations")
+    def test_plan_auth_error_no_refresh(self):
+        self.conn.getresponse.return_value = response({"message":"fixture-only"}, 401)
+        self.assertIsNone(self.approved("chatgpt-plan")["sent"])
+        self.calls("api.openai.com", ["/v1/responses"])
 
-    def test_graph_beta(self):
-        self.microsoft("graph-beta", "graph.microsoft.com", "/beta/copilot/conversations")
-
-    def test_reject_path_injection(self):
-        self.conn.getresponse.return_value = response(dict(id="../other"), 201)
-        self.assertIsNone(self.approved("workiq")["sent"])
-        self.assertEqual(self.conn.request.call_count, 1)
-        self.assertEqual(self.conn.request.call_args.kwargs["body"], b"{}")
-
-    def test_label_withheld(self):
-        self.conn.getresponse.side_effect = [
-            response(dict(id="cid"), 201),
-            response(dict(id="cid", turnCount=1, messages=[dict(text=PROMPT),
-                          dict(text=ANSWER, sensitivityLabel=dict(displayName="Synthetic"))]))]
-        result = self.approved("workiq")
-        self.assertNotIn("answer", result)
-        self.assertIsNone(result["sent"])
-
-    def test_github_cli_isolation(self):
-        self.run.return_value = Mock(returncode=0, stdout=ANSWER.encode())
-        with patch.object(Path, "is_file", return_value=True), patch("os.access", return_value=True):
-            self.assertEqual(self.approved("github-cli")["answer"], ANSWER)
-        self.https.assert_not_called()
-        self.run.assert_called_once()
-        args = self.run.call_args.args[0]
-        options = self.run.call_args.kwargs
-        self.assertEqual(args[0], BINARY)
-        self.assertIn("--disable-builtin-mcps", args)
-        self.assertIn("--deny-tool=read", args)
-        self.assertIn("--no-auto-update", args)
-        self.assertNotIn(PROMPT, str(args))
-        self.assertNotIn("fixture-only", str(args))
-        self.assertFalse(options["shell"])
-        self.assertEqual(options["input"], PROMPT.encode())
-        self.assertEqual(set(options["env"]), {"HOME","TMPDIR","PATH","COPILOT_HOME","COPILOT_GITHUB_TOKEN"})
-        self.assertFalse(Path(options["cwd"]).exists())
+    def test_rate_limit_no_fallback(self):
+        self.conn.getresponse.return_value = response({"message":"fixture-only"}, 429)
+        self.assertIsNone(self.approved("chatgpt-plan")["sent"])
+        self.calls("api.openai.com", ["/v1/responses"])
 
     def test_redirect_no_retry(self):
         self.conn.getresponse.return_value = response({"message":"fixture-only"}, 302)

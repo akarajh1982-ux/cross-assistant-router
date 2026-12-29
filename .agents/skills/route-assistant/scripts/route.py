@@ -1,5 +1,6 @@
 """Offline, single-destination planner. Reads one JSON object on stdin, writes stdout only."""
 import json
+import re
 import sys
 
 # Values identify product surfaces, never account IDs or sessions.
@@ -8,10 +9,7 @@ SURFACES = {
     "codex": ("Codex", "Codex in the intended project", "Check workspace, billing mode, file and shell permissions."),
     "claude": ("Claude", "Claude Desktop or https://claude.ai/", "Confirm workspace, enabled features and usage remaining."),
     "claude-code": ("Claude Code", "Claude Code in the intended project", "Check account, billing mode, file and shell permissions."),
-    "github-cli": ("GitHub Copilot CLI", "Copilot CLI in the intended project", "Check GitHub identity, AI credits, project scope and tool permissions."),
-    "github": ("GitHub Copilot", "https://github.com/copilot", "Confirm GitHub identity, seat, policy, repository scope and AI credits."),
-    "m365": ("Microsoft 365 Copilot", "Work or school Copilot Chat", "Check tenant, work grounding, license and metered agents."),
-    "personal": ("Microsoft Copilot (personal)", "Personal Copilot app", "Check personal profile and plan limits. Exclude organization data."),
+    "copilot": ("Copilot", "Manual handoff only", "Check feature fit yourself. No account access or automatic delivery."),
 }
 
 # A fit is a documented workflow, not a model-quality ranking.
@@ -22,13 +20,12 @@ FITS = {
                  "https://help.openai.com/en/articles/8437071-data-analysis-with-chatgpt"),
     "artifact": ("claude", "Claude Artifacts provides an editable preview beside the chat.",
                  "https://support.claude.com/en/articles/17153992-what-are-artifacts-and-how-do-i-use-them"),
-    "github": ("github", "GitHub Copilot Chat supports repository and pull request context.",
+    "github": ("copilot", "Some interfaces support repository and pull request context. Check availability manually.",
                "https://docs.github.com/en/copilot/how-tos/copilot-on-github/chat-with-copilot/chat-in-github"),
-    "work": ("m365", "Licensed work grounding can use permitted Microsoft Graph content.",
+    "work": ("copilot", "Some interfaces support work context. Check availability manually.",
              "https://learn.microsoft.com/en-us/copilot/plan/copilot-overview"),
 }
 CODE = {
-    "github-cli": "https://docs.github.com/en/copilot/concepts/copilot-surfaces/copilot-cli",
     "codex": "https://developers.openai.com/codex/cli",
     "claude-code": "https://code.claude.com/docs/en/how-claude-code-works",
 }
@@ -56,6 +53,16 @@ def unique(pairs):
     return obj
 
 
+def resembles_secret(value):
+    # Best effort only. The caller must still classify and sanitize text.
+    return bool(re.search(
+        r"(?i)(?:\b(?:sk-|github_pat_|gh[pousr]_)[a-z0-9_-]{12,}|"
+        r"\bBearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY|"
+        r"\beyJ[\w-]+\.[\w-]+\.[\w-]+|"
+        r"(?:access_token|refresh_token|id_token|code_verifier|api[_-]?key)[\"']?\s*[:=]|"
+        r"[?&](?:code|state|id_token_hint)=)", value))
+
+
 def route(data, draft=False):
     fields = {"kind", "current", "target", "allow", "data"}
     if draft:
@@ -66,7 +73,7 @@ def route(data, draft=False):
     for field in ("current", "target"):
         if field in data:
             value = data[field]
-            check(isinstance(value, str) and (value in SURFACES or (field == "target" and value == "copilot")),
+            check(isinstance(value, str) and value in SURFACES,
                   "Unknown surface.")
     allow = data.get("allow", list(SURFACES))
     check(isinstance(allow, list) and all(isinstance(s, str) and s in SURFACES for s in allow),
@@ -82,8 +89,6 @@ def route(data, draft=False):
         return hold("Omit credentials and secrets before routing.")
     if not allow:
         return hold("No destinations permitted.")
-    if target == "copilot":
-        return hold("Specify GitHub, Microsoft personal or Microsoft 365 work/school Copilot.")
     if target and target not in allow:
         return hold("Requested destination is excluded. Do not fall back.")
     if kind in FITS:
@@ -114,6 +119,8 @@ def route(data, draft=False):
                   destination=choice, product=label, where=where,
                   reason=reason, basis=basis, evidence=source, override=bool(target),
                   verify=verify, next="Review account, data, context, tools and possible costs before use.")
+    if choice == "copilot":
+        result.update(manual_only=True, next="Manual only. Keep context in its approved environment.")
     if sensitivity in ("unknown", "private"):
         result.update(state="review", next="Classify or sanitize first. No prompt prepared. Keep private context in its approved boundary.")
     elif draft:
@@ -123,8 +130,11 @@ def route(data, draft=False):
         check(isinstance(prompt, str) and 0 < len(prompt) <= 4000 and prompt.strip(),
               "Supply a nonblank public or synthetic prompt of at most 4000 characters.")
         check(all(c in "\n\t" or c.isprintable() for c in prompt), "Remove control or hidden characters.")
+        if resembles_secret(prompt):
+            return hold("Remove possible authentication material. No draft prepared.")
         result.update(state="unsent draft", prompt=prompt,
-                      next="Inspect the exact prompt and destination. Review separately before manual submission or optional local dispatch. No attachments included.")
+                      next="Manual only. Review the exact text before sharing. No attachments included."
+                      if choice == "copilot" else "Review the text and destination separately before use. No attachments included.")
     return result
 
 

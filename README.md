@@ -1,8 +1,8 @@
 # Route Assistant and Assistant Relay
 
-## Group Chat: the live room
+## Group Chat 2: the live room
 
-ChatGPT and Claude take turns on your task and files, each seeing what the other said, and you join in between rounds. It runs on the ChatGPT and Claude plans you already have, with no API keys.
+ChatGPT and Claude take turns on your task and files, each seeing what the other said, and you join in between rounds. Then they propose improvements, you tick the ones you approve, and you get an improved **copy** with a change report. It runs on the ChatGPT and Claude plans you already have, with no API keys. Arabic and English.
 
 **Set up once** (macOS or Linux, Python 3.9+):
 
@@ -11,18 +11,30 @@ npm install -g @openai/codex && codex login                          # choose "S
 curl -fsSL https://claude.ai/install.sh | bash && claude auth login  # choose your Claude plan
 ```
 
-**Use:** double-click **Open Group Chat.command** (or run `python3 -I -B chat.py`; if macOS blocks a downloaded launcher, right-click it and choose **Open**). Type the task, drag in files, type `y`. Press Enter for another round, type a message to steer them, or `/stop`. The conversation is saved in the `GroupChat` folder in your home folder.
+**Use:** double-click **Open Group Chat.command** (or run `python3 -I -B web.py`). A page opens on your computer. If macOS blocks a downloaded launcher, right-click it and choose **Open**. Prefer a terminal? `python3 -I -B chat.py`.
+
+1. Write the task, add files, press **Check files and billing**. Nothing of yours is sent yet.
+2. Press **Send**. Each press is one round and one approval.
+3. Press **Propose improvements**, tick what you approve, press **Create improved copy**.
+
+Conversations, copies and reports are saved under `GroupChat` in your home folder. Originals are never modified.
 
 | | |
 |---|---|
-| Files | docx, pptx, xlsx, txt, md, csv, json, png, jpg. PDF needs `pdftotext`. |
-| What is sent | Body, cell and slide text of your documents (hidden Excel sheets too) and your images. **Not read:** charts, pictures, SmartArt, comments, headers, footers, speaker notes, hidden slides. Export those pages as PNG and add them. |
-| Money | Each reply uses your plan allowance. Keep ChatGPT credits and Claude extra usage **off** if you never want to pay more: the room cannot switch them off or see ChatGPT's credit use. It stops if Claude reports extra usage, and on any limit or error, with no retry. |
-| Safety | Both assistants run with shell, apps, browser and MCP turned off. They read what you attach and reply. |
-| Privacy | Both providers receive what you approve. Check that you may share work files. Your providers' own data settings apply, and Claude Code adds your account details to its context. |
-| Output | Advice only. It does not edit your files. |
+| Reads | docx, pptx, xlsx, pdf, txt, md, csv, json, png, jpg. Includes comments, speaker notes, headers, footers, chart and diagram text, hidden Excel sheets, and pictures inside files. Hidden slides are left out. Slide layout is not rendered: export slides as PNG to review design. |
+| Edits | Text in xlsx cells, docx paragraphs and pptx slide paragraphs. |
+| Never edits | Formulas, numbers, dates, figures and their units, weight or criteria columns (add your own to protect), table headers, merged cells, links, mixed formatting, tracked changes. These are refused and listed. It is deliberately strict. |
+| Money | Before each ChatGPT request it reads your credit status and stops if credits could be spent. Claude reports paid extra usage only alongside a reply, so a one-line test runs first; the room stops if extra usage is on. This is a check, not a provider guarantee: keep credits and extra usage **off**. |
+| Safety | Both assistants run with shell, apps, browser and MCP turned off. The page is reachable only from your computer, with a one-time secret. |
+| Privacy | Both providers receive what you approve. Check that you may share work files. Your providers' data settings apply, and Claude Code adds your account details to its context. |
+| Review | Code reviewed by a second model (Codex). No independent human security audit has been done. |
 
-**بالعربي:** ثبّت البرنامجين وسجّل الدخول مرة واحدة، ثم افتح `Open Group Chat.command`، اكتب المطلوب (بالعربي إن أردت)، اسحب الملفات، واكتب `y`. سيتناقش ChatGPT وClaude، وتشاركهما بين الجولات.
+### بالعربي
+
+1. ثبّت البرنامجين وسجّل الدخول مرة واحدة (الأوامر أعلاه).
+2. انقر مرتين على `Open Group Chat.command` فتُفتح صفحة على جهازك (بالعربية أو الإنجليزية).
+3. اكتب المطلوب، أضف الملفات، اضغط **افحص الملفات والفوترة** ثم **أرسل**.
+4. اضغط **اقترحا تحسينات**، اختر ما تعتمده، ثم **أنشئ النسخة المحسّنة**. ملفك الأصلي لا يتغير، والأرقام والأوزان والصيغ لا تُعدَّل.
 
 ---
 

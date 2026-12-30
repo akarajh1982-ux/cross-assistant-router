@@ -299,6 +299,7 @@ Answer with ONLY a JSON array, no prose. Each item:
 {"file": "exact file name", "where": "address", "old": "current text exactly", "new": "better text", "reason": "why"}
 Addresses: xlsx "Sheet name!B4" ("old" is "" for an empty cell in an existing row); docx "p12"; pptx "s3.p2".
 Never change or add a number, date, amount, weight or evaluation criterion, and never touch a formula.
+Keep every figure and its unit in "new" exactly as in "old". Do not write cell addresses or other digits in "new".
 Do not invent owners, deadlines or facts. At most 40 items. Return [] if nothing should change."""
 
 

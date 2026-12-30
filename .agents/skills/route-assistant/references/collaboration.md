@@ -1,6 +1,6 @@
 # Plan a joint review
 
-**Live room:** Group Chat (`python3 -I -B chat.py` in the project folder (download: https://github.com/akarajh1982-ux/cross-assistant-router)) needs only signed-in Codex and Claude Code. Offer it first. The rest of this page covers the offline planner and the API-key Relay.
+**Live room:** Group Chat (`python3 -I -B web.py` in the project folder (download: https://github.com/akarajh1982-ux/cross-assistant-router)) needs only signed-in Codex and Claude Code. Offer it first. The rest of this page covers the offline planner and the API-key Relay.
 
 Use this path only when the user asks for both ChatGPT and Claude. The planner can explain and schedule a conversation. It cannot run a live group chat. The companion **Assistant Relay** runs locally on macOS or Linux.
 

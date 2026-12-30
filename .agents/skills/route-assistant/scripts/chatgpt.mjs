@@ -319,8 +319,11 @@ export async function forget(alias,io) {
 
 export async function main(args) {
   if (!args.length || args.length===1 && args[0]==='preview') {
-    console.log('Offline preview only. No account check. Gates: REGISTER, SCOPES, STORE.\n'+SCOPES+
-      '\nStorage: ~/.route-assistant-chatgpt/ (owner-only plaintext). Separate approval for every send.');
+    console.log('Offline preview only. No account check. Setup requires REGISTER, SCOPES and STORE.\n'+SCOPES+
+      '\nStorage in ~/.route-assistant-chatgpt/ uses owner-only plaintext.'+
+      '\nThe single-request runner requires approval for each request.'+
+      '\nAssistant Relay asks you to approve each turn by default. Automatic forwarding requires '+
+      'separate approval for that session only.');
     return;
   }
   check(args.length===2 && ['connect','forget'].includes(args[0]) && validAlias(args[1]),
@@ -357,7 +360,8 @@ export async function main(args) {
 if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url)) {
   main(process.argv.slice(2)).catch(error=>{
     console.error(error instanceof Halt ? error.message : 'Bootstrap failed. No automatic retry.');
-    console.error('If browser consent occurred, check ChatGPT Settings > Usage and revoke unwanted grants.');
+    console.error('If you approved access in the browser, revoke unwanted grants in ChatGPT '+
+      'Settings > Security and login > Login connections. Review activity under Settings > Usage.');
     process.exitCode=2;
   });
 }

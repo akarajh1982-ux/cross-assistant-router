@@ -1,5 +1,7 @@
 # Choosing a destination
 
+These rules cover choosing one assistant. When the user explicitly asks for both ChatGPT and Claude to take turns, use [the separate collaboration guide](collaboration.md).
+
 Evidence reviewed 2026-12-29. These are feature matches. Vendor docs describe capabilities, without establishing comparative accuracy, speed, privacy or cost for this user's task. Model choice, plan, organization policy, rollout, inputs and tool access can change the result. Apply the user's hard constraints first. Classify by desired outcome, not a word in a pasted document.
 
 | kind | When to use it | Default and reasoning | What could change the choice |
@@ -31,4 +33,4 @@ One JSON object per call. The host or human supplies the classification. The hel
 - `kind` is required. Use one row above. `current` identifies the current host. `target` overrides the default. Surface IDs are `chatgpt`, `codex`, `claude`, `claude-code`, and `copilot`. The last is always manual, including on explicit override. No account, edition or connection is selected. `github` and `work` are task kinds only.
 - `allow` lists destinations eligible for consideration after applying user restrictions, access and budget. Remove unavailable options. Omit it for hypothetical planning, use an empty list to block all, and include it explicitly for a draft. No field verifies an account or grants authority.
 - `data` defaults to `unknown`. This and `private` allow metadata review only. `secret` stops routing. `public` or `synthetic` permits preview. Only `draft` accepts a `prompt` (1–4000 printable characters including tabs and line breaks). Supply only already sanitized text. The exact decoded prompt will appear in stdout. A false label can expose it there. Never provide sensitive material, even to test the gate.
-- Read `state`. A hold has no destination. Review and recommendation carry no prompt. Only an unsent draft contains a prompt. Malformed requests exit 2. No state authorizes dispatch. The planner has no logging, saved preference, network access, clipboard operation or fallback transport. The separate [local runner](connections.md#optional-local-dispatch) repeats this decision before accepting a single explicit adapter. A text API cannot supply native application features.
+- Read `state`. A hold has no destination. Review and recommendation carry no prompt. Only an unsent draft contains a prompt. Malformed requests exit 2. No state authorizes dispatch. The planner has no logging, saved preference, network access, clipboard operation or fallback transport. The separate [one-shot runner](connections.md#optional-local-dispatch) repeats this decision before accepting a single explicit adapter. A text API cannot supply native application features.

@@ -16,6 +16,7 @@
 !/.agents/skills/route-assistant/references/
 !/.agents/skills/route-assistant/references/connections.md
 !/.agents/skills/route-assistant/references/routing.md
+!/.agents/skills/route-assistant/references/collaboration.md
 !/.agents/skills/route-assistant/scripts/
 !/.agents/skills/route-assistant/scripts/route.py
 !/.agents/skills/route-assistant/scripts/dispatch.py
@@ -23,6 +24,33 @@
 !/.claude/
 !/.claude/skills/
 !/.claude/skills/route-assistant
+
+# Assistant Relay runs locally. Only reviewed release files are packaged.
+!/relay.py
+!/package_relay.py
+!/Open Relay.command
+!/assistant_relay/
+!/assistant_relay/__init__.py
+!/assistant_relay/transport.py
+!/assistant_relay/intake.py
+!/assistant_relay/session.py
+!/assistant_relay/wizard.py
+!/assistant_relay/ledger.py
+!/assistant_relay/dashboard.py
+!/assistant_relay/dashboard.html
+!/tests/test_relay_transport.py
+!/tests/test_relay_intake.py
+!/tests/test_relay_session.py
+!/tests/test_relay_wizard.py
+!/tests/test_relay_ledger.py
+!/tests/test_relay_dashboard.py
+!/tests/test_relay_cli.py
+!/tests/test_relay_release.py
+!/tests/test_relay_acceptance.py
+!/examples/
+!/examples/sample.csv
+!/RELAY.md
+!/CONNECTIONS.md
 
 # Keep these excluded even if a directory is opened up later.
 .route-assistant-chatgpt/

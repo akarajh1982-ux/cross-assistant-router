@@ -1,4 +1,4 @@
-"""Offline, single-destination planner. Reads one JSON object on stdin, writes stdout only."""
+"""Offline handoff and relay planner. Reads one JSON object on stdin, writes stdout only."""
 import json
 import re
 import sys
@@ -32,17 +32,25 @@ CODE = {
 KINDS = set(FITS) | {"code", "general"}
 # Native context is essential for these intents. Do not silently export it.
 REQUIRED = {"artifact", "github", "work", "code"}
+RELAY_KINDS = {"general", "analysis", "research"}
 
 
 def status():
     return {"mode": "offline planner", "sent": False, "connections": [],
+            "connection_scope": "No connections in this offline process. Saved profiles are not queried.",
             "account_access": "Unverified. No credentials or sessions inspected.",
+            "relay": {"kinds": sorted(RELAY_KINDS), "turn_order": ["ChatGPT", "Claude"],
+                      "default_rounds": 1, "max_rounds": 3},
             "surfaces": {k: v[0] for k, v in SURFACES.items()}, "kinds": sorted(KINDS)}
+
+
+class Invalid(ValueError):
+    """Only fixed validation messages may appear in planner output."""
 
 
 def check(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise Invalid(message)
 
 
 def unique(pairs):
@@ -56,11 +64,53 @@ def unique(pairs):
 def resembles_secret(value):
     # Best effort only. The caller must still classify and sanitize text.
     return bool(re.search(
-        r"(?i)(?:\b(?:sk-|github_pat_|gh[pousr]_)[a-z0-9_-]{12,}|"
-        r"\bBearer\s+\S+|-----BEGIN [A-Z ]*PRIVATE KEY|"
+        r"(?i)(?:\b(?:sk-|github_pat_|gh[pousr]_|glpat-|xox[baprs]-|AIza|ya29\.)[a-z0-9_-]{10,}|"
+        r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
+        r"\bBearer\s+(?!(?:of|token|authentication|scheme|header|is)[.,;:!?]?(?:\s|\Z))\S+|"
+        r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY|"
         r"\beyJ[\w-]+\.[\w-]+\.[\w-]+|"
-        r"(?:access_token|refresh_token|id_token|code_verifier|api[_-]?key)[\"']?\s*[:=]|"
-        r"[?&](?:code|state|id_token_hint)=)", value))
+        r"(?:access_token|refresh_token|id_token|code_verifier|api[ _-]?key|client[ _-]?secret|"
+        r"password|authorization|private[ _-]?key)[\"']?\s*[:=]\s*[\"']?"
+        r"(?!(?:str(?:ing)?|Optional\[str\]|None|null)(?:\s|[,;]|\Z))[^\s,\"'\]}]+|"
+        r"(?:^|[,;\t\n]) *[\"']?(?:api[ _-]?key|password|access[ _-]?token|refresh[ _-]?token)"
+        r"[\"']? *(?=[,;\t])|"
+        r"[?#&](?:code|id_token_hint|access_token|refresh_token|id_token|code_verifier)=|"
+        r"(?:callback|oauth|authorize)[^\s?#]*[?#][^\s#]*\bstate=|https?://[^/\s:@]+:[^/\s@]+@)", value))
+
+
+def relay(data):
+    """Schedule an explicit two-provider text review without accepting any content."""
+    check(isinstance(data, dict) and data.keys() <= {"kind", "data", "allow", "rounds"},
+          "Supply only kind, data, allow and optional rounds.")
+    kind = data.get("kind")
+    check(isinstance(kind, str) and kind in KINDS, "Choose one documented kind.")
+    sensitivity = data.get("data", "unknown")
+    check(sensitivity in ("unknown", "private", "secret", "public", "synthetic"), "Unknown data class.")
+    rounds = data.get("rounds", 1)
+    check(type(rounds) is int and 1 <= rounds <= 3, "Choose an integer from 1 to 3 rounds.")
+    allow = data.get("allow", [])
+    check(isinstance(allow, list) and all(isinstance(item, str) for item in allow),
+          "List permitted destinations as strings.")
+
+    def hold(reason):
+        return dict(state="hold", sent=False, destination=None, reason=reason)
+
+    if sensitivity not in ("public", "synthetic"):
+        return hold("Use only public or synthetic text. Leave private or unclassified material in place.")
+    if kind not in RELAY_KINDS:
+        return hold("This task needs native features. Relay supports text-only review without tools or search.")
+    if len(allow) != 2 or set(allow) != {"chatgpt", "claude"}:
+        return hold("Both ChatGPT and Claude must be explicitly permitted, each once, with no other recipients.")
+    return {
+        "state": "unsent relay plan", "sent": False, "access": "unverified",
+        "kind": kind, "data": sensitivity, "rounds": rounds, "turns": ["ChatGPT", "Claude"] * rounds,
+        "scope": "Text only. ChatGPT drafts or revises, then Claude reviews. No tools or search.",
+        "sharing": "Both see the approved task, any approved extract and earlier accepted replies.",
+        "approval": "Review every exact send by default. Automatic forwarding needs separate session consent.",
+        "costs": "Check ChatGPT plan usage or credits and separate Claude API billing before live use.",
+        "limits": "At most six turns. A limit or failed turn stops both assistants without retry or fallback.",
+        "next": "Try Demo in the separate local Assistant Relay before deciding whether to connect.",
+    }
 
 
 def route(data, draft=False):
@@ -140,19 +190,20 @@ def route(data, draft=False):
 
 def main():
     try:
-        check(len(sys.argv) == 2 and sys.argv[1] in ("status", "plan", "draft"),
-              "Usage: route.py status | plan | draft")
+        check(len(sys.argv) == 2 and sys.argv[1] in ("status", "plan", "draft", "relay"),
+              "Run route.py with status, plan, draft or relay.")
         action = sys.argv[1]
         if action == "status":
             result = status()
         else:
             raw = sys.stdin.buffer.read(65537)
             check(len(raw) <= 65536, "Input too large.")
-            result = route(json.loads(raw.decode("utf-8"), object_pairs_hook=unique), action == "draft")
-    except (UnicodeError, json.JSONDecodeError, RecursionError):
-        result = {"state": "invalid", "sent": False, "reason": "Invalid UTF-8 JSON."}
-    except ValueError as error:
+            data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+            result = relay(data) if action == "relay" else route(data, action == "draft")
+    except Invalid as error:
         result = {"state": "invalid", "sent": False, "reason": str(error)}
+    except (ValueError, RecursionError, OverflowError):
+        result = {"state": "invalid", "sent": False, "reason": "Invalid UTF-8 JSON."}
     print(json.dumps(result, ensure_ascii=True, indent=2))
     return 2 if result.get("state") == "invalid" else 0
 

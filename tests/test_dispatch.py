@@ -27,6 +27,19 @@ def response(body, status=200):
     return Mock(status=status, getheader=Mock(return_value=None), read=Mock(return_value=data))
 
 
+def event(kind, **fields):
+    return b"data: " + json.dumps(dict(type=kind, **fields)).encode() + b"\n\n"
+
+
+def openai_answer(text):
+    return dict(status="completed", output=[dict(type="message", role="assistant", status="completed",
+                                                content=[dict(type="output_text", text=text)])])
+
+
+def complete(text):
+    return event("response.completed", response=openai_answer(text))
+
+
 class Dispatch(unittest.TestCase):
     def mock(self, name, **kwargs):
         item = patch(name, **kwargs)
@@ -66,6 +79,18 @@ class Dispatch(unittest.TestCase):
         self.assertNotIn("fixture-only", json.dumps([preview, result]))
         self.assertNotIn(PROMPT, json.dumps(result))
         return result
+
+    def assert_withheld(self, name, raw):
+        for mock in (self.https, self.confirm, self.credential, self.display):
+            mock.reset_mock()
+        self.conn.getresponse.return_value = response(raw)
+        result = self.approved(name)
+        self.assertIsNone(result["sent"])
+        self.assertNotIn("answer", result)
+        self.assertNotIn("partial-draft", json.dumps(result))
+        self.assertNotIn("private diagnostics", json.dumps(result))
+        self.conn.request.assert_called_once()
+        self.conn.close.assert_called_once()
 
     def calls(self, host, paths):
         self.run.assert_not_called()
@@ -114,8 +139,7 @@ class Dispatch(unittest.TestCase):
     def test_saved_plan_uses_only_selected_registration_once(self):
         self.confirm.side_effect = ["SEND ONCE chatgpt-plan demo", "USE SAVED demo"]
         self.conn.getresponse.return_value = response(
-            b'data: {"type":"response.output_text.delta","delta":"mock answer"}\n\n'
-            b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+            event("response.output_text.delta", delta="mock answer") + complete("mock answer"))
         with patch.object(dispatch,"stored_access",return_value="fixture-only") as read:
             result = dispatch.execute(request("chatgpt-plan"), saved=True, live=True)
             read.assert_called_once_with("demo")
@@ -172,9 +196,10 @@ class Dispatch(unittest.TestCase):
             lock = base / ".lock"
             for file in (host, account):
                 with os.fdopen(os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
-                    stream.write("{}")
+                    json.dump({"expires_at": 200} if file == account else {}, stream)
             with patch.object(dispatch, "checked_access", return_value="fixture") as validation:
                 self.assertEqual(dispatch.stored_access("demo"),"fixture")
+                self.assertEqual(dispatch.stored_grant("demo"), ("fixture", 200))
                 self.assertFalse(lock.exists())
                 lock.mkdir()
                 with self.assertRaises(FileExistsError):
@@ -191,7 +216,7 @@ class Dispatch(unittest.TestCase):
                 with self.assertRaises(dispatch.Blocked):
                     dispatch.stored_access("demo")
                 self.assertFalse(lock.exists())
-                validation.assert_called_once()
+                self.assertEqual(validation.call_count, 2)
 
     def test_deadline_interrupts_once_and_restores_handler(self):
         original = signal.getsignal(signal.SIGALRM)
@@ -233,7 +258,7 @@ class Dispatch(unittest.TestCase):
         self.calls("api.openai.com",["/v1/responses"])
 
     def test_echoed_credential_not_returned(self):
-        self.conn.getresponse.return_value = response(dict(stop_reason="end_turn",
+        self.conn.getresponse.return_value = response(dict(type="message", role="assistant", stop_reason="end_turn",
             content=[dict(type="text",text="sk-ant-api03-" + "fixture-only")]))
         result = self.approved("anthropic-api")
         self.assertNotIn("answer", result)
@@ -289,7 +314,7 @@ class Dispatch(unittest.TestCase):
         self.https.assert_not_called()
 
     def test_openai(self):
-        self.conn.getresponse.return_value = response(dict(status="completed", output=[
+        self.conn.getresponse.return_value = response(dict(status="completed", model="resolved-model", output=[
             dict(type="reasoning"), dict(type="message", role="assistant",
                                          content=[dict(type="output_text", text=ANSWER)])]))
         self.assertEqual(self.approved("openai-api")["answer"], ANSWER)
@@ -302,7 +327,7 @@ class Dispatch(unittest.TestCase):
         self.conn.getresponse.return_value = response(
             b'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"Two "}\n\n'
             b'data: {"type":"response.output_text.delta","delta":"imaginary stars."}\n\n'
-            b'data: {"type":"response.completed","response":{"status":"completed"}}\n\n')
+            + event("response.output_text.done", text=ANSWER) + complete(ANSWER) + b"data: [DONE]\n\n")
         self.assertEqual(self.approved("chatgpt-plan")["answer"], ANSWER)
         body, headers = self.calls("api.openai.com", ["/v1/responses"])
         self.assertEqual(body, dict(model="fictional-model", stream=True, store=False,
@@ -317,8 +342,54 @@ class Dispatch(unittest.TestCase):
         self.assertNotIn("answer", result)
         self.calls("api.openai.com", ["/v1/responses"])
 
+    def test_plan_stream_rejects_conflicts_and_refusals(self):
+        first = event("response.output_text.delta", delta="partial-draft")
+        final = complete("partial-draft")
+        mixed = openai_answer("partial-draft")
+        mixed["output"][0]["content"].append(dict(type="refusal", refusal="private diagnostics"))
+        for tail in (event("response.output_text.done", text="different") + final,
+                     event("response.output_text.done", text="partial-draft") + complete("different"),
+                     event("response.content_part.done", part=dict(type="output_text", text="different")) + final,
+                     event("response.output_item.done", item=openai_answer("different")["output"][0]) + final,
+                     event("response.completed", response=dict(status="completed")),
+                     event("response.completed", response=mixed),
+                     event("response.refusal.delta", delta="declined") + final,
+                     event("response.refusal.done", refusal="declined") + final,
+                     event("response.content_part.done", part=dict(type="refusal")) + final,
+                     event("response.output_item.done", item=mixed["output"][0]) + final,
+                     event("response.failed", response={"error": {"message": "private diagnostics"}}) + final,
+                     event("response.incomplete", response={"status": "incomplete"}) + final,
+                     event("error", message="private diagnostics") + final,
+                     event("response.output_text.done", text="partial-draft") + first + final,
+                     final + event("response.failed", response={"status": "failed"}),
+                     b'event: response.failed\n' + final, final[:-1],
+                     b'data: {"type":"response.failed","type":"response.completed"}\n\n' + final):
+            with self.subTest(tail=tail):
+                self.assert_withheld("chatgpt-plan", first + tail)
+
+    def test_api_paths_reject_refusal_or_incomplete_mixed_content(self):
+        for block in ({"type": "refusal", "refusal": "private diagnostics"},
+                      {"type": "function_call"}, {"type": "output_text", "text": None}):
+            body = openai_answer("partial-draft")
+            body["output"][0]["content"].append(block)
+            self.assert_withheld("openai-api", body)
+        for fields in ({"status": "incomplete"}, {"error": {}}, {"incomplete_details": {}}):
+            self.assert_withheld("openai-api", dict(openai_answer("partial-draft"), **fields))
+        for fields in ({"status": "incomplete"}, {"role": "user"}):
+            body = openai_answer("partial-draft")
+            body["output"][0].update(fields)
+            self.assert_withheld("openai-api", body)
+        body = dict(type="message", role="assistant", stop_reason="end_turn",
+                    content=[dict(type="text", text="partial-draft")])
+        for reason in ("max_tokens", "refusal", "pause_turn", "tool_use"):
+            self.assert_withheld("anthropic-api", dict(body, stop_reason=reason))
+        for block in ({"type": "refusal"}, {"type": "tool_use"}, {"type": "text", "text": None}):
+            self.assert_withheld("anthropic-api", dict(body, content=body["content"] + [block]))
+        self.assert_withheld("anthropic-api", dict(body, error={"message": "private diagnostics"}))
+
     def test_anthropic(self):
-        self.conn.getresponse.return_value = response(dict(stop_reason="end_turn", content=[
+        self.conn.getresponse.return_value = response(dict(type="message", role="assistant",
+            model="resolved-model", stop_reason="end_turn", content=[
             dict(type="thinking"), dict(type="text", text=ANSWER)]))
         self.assertEqual(self.approved("anthropic-api")["answer"], ANSWER)
         body, headers = self.calls("api.anthropic.com", ["/v1/messages"])

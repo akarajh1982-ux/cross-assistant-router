@@ -1,89 +1,83 @@
-# Route Assistant
+# Route Assistant and Assistant Relay
 
-Choose one destination for a task across ChatGPT, Claude and Copilot. The skill explains its recommendation, respects user overrides and pauses when a required feature or permitted destination is missing.
+**Pick one assistant** with the offline Route Assistant skill, or **have ChatGPT and Claude take turns** with the separate local Assistant Relay. Neither tool treats an installed skill as permission to contact a provider.
 
-**Offline by default. No accounts connected.** Plan a route, prepare a manual handoff or opt into a single text request through the separate local runner. The runner requires an authorized credential and per-task approval at a private terminal. Only mock transports have been tested.
+| I want to… | Start with |
+|---|---|
+| Choose the right assistant for a task | Ask the [Route Assistant skill](.agents/skills/route-assistant/SKILL.md) for an unsent recommendation. |
+| Plan a joint review in a chat | Explicitly request a [ChatGPT and Claude relay plan](.agents/skills/route-assistant/references/collaboration.md). |
+| Try two assistants without connecting accounts | Run `python3 -I -B -S relay.py demo` or open **Start Here.html** in the extracted Relay package. |
+| Inspect my own example without sending it | Choose **P** from the menu or run `python3 -I -B -S relay.py preview` with a public or synthetic task and optional file. |
+| Work through turns in existing apps | Run `python3 -I -B -S relay.py manual` and copy reviewed prompts yourself. |
+| Send real requests after review | Read [the local guide](RELAY.md) and run `python3 -I -B -S relay.py setup`. |
+| Inspect usage and stopped turns | Run `python3 -I -B -S relay.py usage --html activity.html` to create a new report file. |
 
-[Routing rules and evidence](.agents/skills/route-assistant/references/routing.md) · [Connection plan and costs](.agents/skills/route-assistant/references/connections.md) · [Skill instructions](.agents/skills/route-assistant/SKILL.md)
+## Try a review
 
-## Try it offline
+From this directory, run the following offline example with Python 3.9+ on macOS or Linux. No third-party runtime packages are needed.
 
-Run these synthetic examples from the project root with Python 3.9+ and the standard library. No sign-in or package installation is needed.
+```sh
+python3 -I -B -S relay.py demo
+python3 -I -B -S relay.py demo --scenario claude-limit
+```
+
+The first command simulates two rounds. The second demonstrates a stop after the first ChatGPT reply and intentionally exits with code 2. In the **Assistant Relay** release folder, macOS users can also open **Open Relay.command**. The HTML demo and activity reports need no server.
+
+### Live behavior
+
+ChatGPT drafts and Claude reviews. Choose one to three rounds. Each new prompt includes only the approved task, any reviewed text extract and the accepted responses from that session. You approve each prompt by default. Sharing future responses automatically requires separate consent and lasts for one session.
+
+A limit, refusal, timeout, incomplete answer, identity error or blocked response ends the exchange. No retry or change of provider, key, model or billing path occurs. Stop conditions include a limit reported after response streaming starts.
+
+**Check both billing routes.** Live Relay uses [ChatGPT plan access](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) and an authorized [Claude Messages developer key](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers). Provider credit use, auto-reload and invoicing can allow charges after an included allowance. A failed request can consume usage. The local dashboard displays observed activity and cannot enforce a currency cap or show an authoritative remaining balance. Use Preview or Demo if zero additional spending is mandatory and cannot be confirmed.
+
+Share only public or synthetic content. Text, Markdown, CSV and a limited XLSX subset are supported. The local reader previews the extract and its omissions. It cannot recognize every secret. Keep confidential work in its authorized environment. See [file restrictions and usage privacy](RELAY.md#file-handling).
+
+## Use the offline skill
+
+| Host | Invocation |
+|---|---|
+| Codex | `$route-assistant Choose where to create an editable Claude Artifact. Plan only.` |
+| Claude Code | `/route-assistant Plan two rounds of review by ChatGPT and Claude using synthetic data. Do not send anything.` |
+| Claude Desktop | Upload only `route-assistant.zip` after reviewing it. Ask for a recommendation or a relay plan. |
+
+The project path for Codex is `.agents/skills/route-assistant/`. Claude Code uses the existing relative link at `.claude/skills/route-assistant`. The hosted ZIP contains five files and no live software. A chat host can still process what you type. The separately pinned `route-assistant-local` snapshot, if installed, does not update when this project changes.
+
+### Planner examples
+
+The planner accepts only routing metadata in `plan` and `relay`. A draft requires an explicit allow list and sanitized public or synthetic text. The single Copilot choice is always manual. It has no account access or transport.
 
 ```sh
 router=.agents/skills/route-assistant/scripts/route.py
 python3 -I -B -S "$router" status
 echo '{"kind":"analysis","data":"synthetic"}' | python3 -I -B -S "$router" plan
-echo '{"kind":"work","allow":["claude"],"data":"synthetic"}' | python3 -I -B -S "$router" plan
-echo '{"kind":"general","target":"claude","allow":["claude"],"data":"synthetic","prompt":"Write a two-line invitation for a fictional moon picnic."}' | python3 -I -B -S "$router" draft
+echo '{"kind":"analysis","data":"synthetic","allow":["chatgpt","claude"],"rounds":2}' | python3 -I -B -S "$router" relay
+echo '{"kind":"general","target":"claude","allow":["claude"],"data":"synthetic","prompt":"Write a fictional picnic invitation."}' | python3 -I -B -S "$router" draft
 ```
 
-The first command reports the router's capabilities without checking any logins. The other three illustrate how a decision works.
+For other inputs see the [routing rules](.agents/skills/route-assistant/references/routing.md). If Python is unavailable the host can apply the instructions without running the helper.
 
-| Request | Expected result |
-|---|---|
-| Analyze synthetic data | ChatGPT recommendation based on file analysis and charting, subject to feature access |
-| Use work context with only Claude allowed | Hold with no destination |
-| Explicitly choose Claude for a fictional invitation | Unsent preview for Claude |
+### Separate one-shot runner
 
-The host or user supplies a task category. The helper accepts structured JSON and trusts the supplied data classification. Use `target` to override a preference and `allow` to restrict destinations. The single `copilot` destination is always manual. No Copilot edition or account is selected, linked or queried. `work` and `github` describe tasks that may need native context. They never authorize an export.
-
-## Send and receive one response
-
-[Review adapter requirements, consent and billing first](.agents/skills/route-assistant/references/connections.md#authorization-checklist-by-route). The source checkout supports three text adapters. `chatgpt-plan` consumes eligible plan usage or credits. `openai-api` and `anthropic-api` use separate API billing. There is no Copilot adapter, login, grant or executable path.
-
-Try a **preview** with a fictional model and no credentials. The planner must agree with the adapter.
+The existing single-recipient runner supports `chatgpt-plan`, `openai-api` and `anthropic-api`. A manually selected API key can incur independent charges. It never forwards a reply. [Connection and rollback instructions](CONNECTIONS.md) cover the separate ChatGPT registration, optional saved access and the differences between these billing modes. Run this example without credentials.
 
 ```sh
 runner=.agents/skills/route-assistant/scripts/dispatch.py
 echo '{"adapter":"chatgpt-plan","account":"demo","model":"fictional-model","task":{"kind":"general","allow":["chatgpt"],"data":"synthetic","prompt":"Name a fictional moon."}}' | python3 -I -B -S "$runner" preview
 ```
 
-### Optional ChatGPT plan setup
+## Build and verify
 
-Read the [consent gates, limitations and rollback](.agents/skills/route-assistant/references/connections.md#chatgpt-local-bootstrap) before use. The local [bootstrap](.agents/skills/route-assistant/scripts/chatgpt.mjs) supports the documented public-client preview. The command below prints a summary only. It does not inspect profiles, create a host ID, listen for a callback, open a browser or make a request.
-
-```sh
-node .agents/skills/route-assistant/scripts/chatgpt.mjs preview
-```
-
-The bootstrap needs Node 22+ on macOS or Linux and uses built-in modules. It is optional for the Python planner. Registration, scopes and plaintext credential storage each require separate approval. No automatic refresh, remote revocation, inference or billing fallback is bundled with sign-in. The remaining adapters require external provisioning. Identity-only sign-in does not authorize inference.
-
-Live mode requires a private POSIX terminal and the main Python thread. It displays the actual request, waits for one-time confirmation and asks for a credential via hidden input by default. Only the explicit `--saved-chatgpt` option with additional approval can read one local registration. It prints the answer locally. A 60-second attempt deadline and 2 MiB response limit bound the local wait. Neither controls provider charges. It does not register accounts, save secrets or automatically forward the response. A provider may charge for an attempt. No automatic retry or fallback is performed.
-
-## Use the skill in an assistant
-
-Open the project in a supported host or build the Desktop bundle below. Review the [host setup and rollback instructions](.agents/skills/route-assistant/references/connections.md#host-setup-and-rollback) before granting access or uploading anything.
-
-| Host | Project entry | Example |
-|---|---|---|
-| Codex CLI or IDE | `.agents/skills/route-assistant/` | `$route-assistant Choose one destination for an editable Claude Artifact. Plan only.` |
-| Claude Code | `.claude/skills/route-assistant` links to the same source | `/route-assistant Choose where to test a local change. Plan only.` |
-| Claude Desktop | Build `route-assistant.zip` locally for optional upload | `Use route-assistant to choose where to research a public topic. Plan only.` |
-
-Direct observation in Claude Desktop confirmed that the original upload passed its security scan and that `/route-assistant:route-assistant` returned an unsent recommendation for a fictional plan-only prompt. This verified the uploaded planner only. The revised bundle has not been uploaded or scanned by Desktop.
-
-The instructions also work without running Python. Feature matches come from vendor documentation. They do not predict model quality or verify a subscription.
-
-### Optional use across projects
-
-For a future user-level installation, first check for collisions, including synced skills, commands, plugins and broken links. Use a reviewed copy of the four ZIP files under a new name such as `route-assistant-local`. Match the folder and frontmatter name. After approval, link that pinned copy from `~/.agents/skills/route-assistant-local` and `~/.claude/skills/route-assistant-local` without replacing any entry. Review updates separately. For rollback, unlink only verified links created by that installation and remove only its unchanged copy. No host settings or account grants are needed for the copy. See [Codex discovery](https://developers.openai.com/codex/skills) and [Claude Code precedence](https://code.claude.com/docs/en/skills).
-
-## Privacy and review
-
-- Use routing metadata alone for sensitive decisions. A hosted assistant may process chat content before the skill runs.
-- Only preview sanitized public or synthetic text. The helper blocks common credential patterns but cannot reliably detect private content. Drafts appear in terminal output, and shell history may persist.
-- Check the recipient, exact text, attachments, implicit context, tool access and possible costs before each handoff. Returning an answer to another host is a separate disclosure.
-- Keep credentials, real prompts, logs and account settings outside the repository. The [ignore rules](.gitignore) allow only reviewed paths. They cannot detect secrets pasted into those files. Review any new paths and the actual diff before committing.
-
-## Build and test
-
-Keep the Claude Code symlink intact. Edit the source under `.agents/skills/route-assistant/`, then run these commands in order.
+Keep project inputs free of real credentials, transcripts, logs and account data. The build uses explicit file lists. Run from the project root on macOS or Linux with Python 3.9+ and Node 22+.
 
 ```sh
-python3 -I -B -S package_skill.py
 python3 -I -B -S -m unittest discover -s tests -v
 node --test tests/test_chatgpt.mjs
+python3 -I -B -S package_skill.py
+python3 -I -B -S package_relay.py
 ```
 
-The generated ZIP stays local and excludes both the live runner and OAuth bootstrap. It contains only `SKILL.md`, the two reference documents and `scripts/route.py` inside a single `route-assistant/` folder. The offline suite checks mocked adapter requests and responses, routing, privacy gates, invalid input, discovery paths and byte-for-byte agreement between the ZIP and source files. It does not exercise live accounts, host discovery or delivery.
+- `route-assistant.zip` contains only the planning skill, guides and offline Python helper. This is the chat-host upload.
+- `assistant-relay.zip` is the standalone local application with the macOS launcher, interactive example dashboard, CLI, setup helper, sample CSV and guides. Keep it on your computer. Do not upload it as a skill.
+
+Tests use fictional fixtures, synthetic terminals, temporary stores and simulated provider traffic. They do not establish live account eligibility, model access, exact billing or an independent security certification.

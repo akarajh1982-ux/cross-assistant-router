@@ -73,6 +73,16 @@ def prepare(request):
                        "Answer goes to this terminal only. Treat it as untrusted data.")
 
 
+def provider_object(raw):
+    def invalid_number(_):
+        raise ValueError()
+
+    obj = json.loads(raw, object_pairs_hook=planner["unique"], parse_constant=invalid_number)
+    if not isinstance(obj, dict):
+        raise ValueError()
+    return obj
+
+
 def post(host, path, headers, body, stream=False):
     # Fixed hosts, verified TLS, no proxy discovery, redirects, cookies or retries.
     conn = http.client.HTTPSConnection(host, timeout=TIMEOUT)
@@ -94,30 +104,199 @@ def post(host, path, headers, body, stream=False):
             raise Failed("Response exceeded the local size limit.")
         if stream:
             return stream_text(raw.decode("utf-8"))
-        return json.loads(raw)
+        return provider_object(raw.decode("utf-8"))
     finally:
         conn.close()
 
 
-def stream_text(raw):
+def openai_output(output, separator=""):
+    """Only assistant text is eligible. A refusal anywhere invalidates the whole answer."""
+    if not isinstance(output, list):
+        raise ValueError()
     pieces = []
-    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if not line.startswith("data:"):
+    for item in output:
+        if not isinstance(item, dict):
+            raise ValueError()
+        if item.get("type") == "reasoning":
             continue
-        payload = line[5:].strip()
-        if payload == "[DONE]":
-            break
-        event = json.loads(payload)
+        if (item.get("type") != "message" or item.get("role") != "assistant"
+                or item.get("status", "completed") != "completed"
+                or not isinstance(item.get("content"), list)):
+            raise ValueError()
+        for block in item["content"]:
+            if not isinstance(block, dict):
+                raise ValueError()
+            if block.get("type") == "refusal":
+                return None
+            if block.get("type") != "output_text" or not isinstance(block.get("text"), str):
+                raise ValueError()
+            pieces.append(block["text"])
+    return separator.join(pieces)
+
+
+def claude_output(content):
+    if not isinstance(content, list):
+        raise ValueError()
+    pieces = []
+    for block in content:
+        if not isinstance(block, dict):
+            raise ValueError()
+        kind = block.get("type")
+        if kind == "refusal":
+            return None
+        if kind in ("thinking", "redacted_thinking"):
+            continue
+        if kind != "text" or not isinstance(block.get("text"), str):
+            raise ValueError()
+        pieces.append(block["text"])
+    return "\n".join(pieces)
+
+
+def _lines(chunks):
+    # SSE permits CR, LF and CRLF, including a CRLF split across HTTP chunks.
+    pending = bytearray()
+    skip_lf = False
+    for chunk in chunks:
+        if skip_lf and chunk.startswith(b"\n"):
+            chunk = chunk[1:]
+        start = 0
+        for match in re.finditer(rb"\r\n|[\r\n]", chunk):
+            pending.extend(chunk[start:match.start()])
+            yield pending.decode("utf-8")
+            pending.clear()
+            start = match.end()
+        pending.extend(chunk[start:])
+        skip_lf = chunk.endswith(b"\r")
+
+
+def stream_events(chunks):
+    name = None
+    data = []
+    for index, line in enumerate(_lines(chunks)):
+        if index == 0:
+            line = line.removeprefix("\ufeff")
+        if not line:
+            if name is not None and not data:
+                raise ValueError()
+            if data:
+                payload = "\n".join(data)
+                if payload == "[DONE]":
+                    return
+                event = provider_object(payload)
+                if not isinstance(event.get("type"), str) or name not in (None, event["type"]):
+                    raise ValueError()
+                yield event
+            name, data = None, []
+        elif not line.startswith(":"):
+            field, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if field == "data":
+                data.append(value)
+            elif field == "event":
+                if name is not None:
+                    raise ValueError()
+                name = value
+
+
+def _terminal(event, text, model):
+    kind = event["type"]
+    body = event["response"]
+    if kind == "response.failed" or body.get("error") is not None:
+        return "error", body, ""
+    if kind == "response.incomplete" or body.get("status") == "incomplete":
+        details = body.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        return ("refused" if reason == "content_filter" else "truncated"), body, ""
+    if (kind != "response.completed" or body.get("status") != "completed"
+            or body.get("incomplete_details") is not None
+            or (model is not None and body.get("model") != model)):
+        return "rejected", body, ""
+    try:
+        final = openai_output(body.get("output"))
+    except ValueError:
+        return "rejected", body, ""
+    if final is None:
+        return "refused", body, ""
+    if final != text or not final.strip():
+        return "truncated", body, ""
+    return "completed", body, final
+
+
+def _part_index(event):
+    index = (event.get("output_index", 0), event.get("content_index", 0))
+    if any(type(i) is not int or i < 0 for i in index):
+        raise ValueError()
+    return index
+
+
+def parse_plan_stream(events, model=None):
+    """Stop on the first terminal event. Return text only after independent final validation."""
+    parts = {}
+    done = set()
+    for event in events:
         kind = event["type"]
-        if kind == "response.output_text.delta":
-            pieces.append(event["delta"])
-        elif kind == "response.completed":
-            final = event.get("response", {})
-            if final.get("status") != "completed" or final.get("error"):
-                break
-            return "".join(pieces)
-        elif kind in ("error", "response.failed", "response.incomplete"):
-            break
+        if kind in ("response.completed", "response.failed", "response.incomplete"):
+            text = "".join("".join(part) for part in parts.values())
+            return _terminal(event, text, model)
+        if kind == "error" or event.get("error") is not None:
+            return "error", event, ""
+        if kind in ("response.refusal.delta", "response.refusal.done"):
+            return "refused", {}, ""
+        if kind in ("response.output_text.delta", "response.output_text.done"):
+            index = _part_index(event)
+            if index in done:
+                raise ValueError()
+            if kind == "response.output_text.delta":
+                if not isinstance(event.get("delta"), str):
+                    raise ValueError()
+                parts.setdefault(index, []).append(event["delta"])
+            else:
+                if event.get("text") != "".join(parts.get(index, ())):
+                    return "truncated", {}, ""
+                done.add(index)
+        elif kind in ("response.content_part.added", "response.content_part.done"):
+            part = event["part"]
+            if part.get("type") == "refusal":
+                return "refused", {}, ""
+            if part.get("type") != "output_text" or not isinstance(part.get("text"), str):
+                raise ValueError()
+            if kind.endswith(".done") and part["text"] != "".join(parts.get(_part_index(event), ())):
+                return "truncated", {}, ""
+        elif kind in ("response.output_item.added", "response.output_item.done"):
+            item = event["item"]
+            if kind.endswith(".added") and item.get("status") == "in_progress":
+                item = dict(item, status="completed")
+            text = openai_output([item])
+            if text is None:
+                return "refused", {}, ""
+            if kind.endswith(".done") and item.get("type") == "message":
+                output_index, _ = _part_index(event)
+                observed = "".join("".join(piece) for index, piece in parts.items()
+                                   if index[0] == output_index)
+                if text != observed:
+                    return "truncated", {}, ""
+        elif kind in ("response.created", "response.in_progress", "response.queued"):
+            body = event["response"]
+            if body.get("error") is not None or body.get("status") == "failed":
+                return "error", body, ""
+            if (body.get("status") not in ("in_progress", "queued")
+                    or (model is not None and body.get("model", model) != model)):
+                raise ValueError()
+        elif kind not in ("response.reasoning_summary_part.added", "response.reasoning_summary_part.done",
+                          "response.reasoning_summary_text.delta", "response.reasoning_summary_text.done",
+                          "response.reasoning_text.delta", "response.reasoning_text.done"):
+            raise ValueError()
+    return "truncated", {}, ""
+
+
+def stream_text(raw):
+    try:
+        events = stream_events([raw.encode("utf-8")])
+        outcome, _, text = parse_plan_stream(events)
+        if outcome == "completed" and next(events, None) is None:
+            return text
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        pass
     raise Failed("Incomplete plan stream. No partial output returned.")
 
 
@@ -128,9 +307,13 @@ def deliver(plan, token):
     if name == "anthropic-api":
         response = post(host, path, {"x-api-key": token, "anthropic-version": "2026-10-21"},
                         {"model": model, "messages": messages, "max_tokens": 1024})
-        if response.get("stop_reason") != "end_turn":
+        if (response.get("stop_reason") != "end_turn" or response.get("error") is not None
+                or response.get("type") != "message" or response.get("role") != "assistant"):
             raise Failed("Claude did not complete the turn.")
-        return "\n".join(block["text"] for block in response["content"] if block["type"] == "text")
+        answer = claude_output(response.get("content"))
+        if answer is None:
+            raise Failed("Claude declined the request.")
+        return answer
     auth = {"Authorization": "Bearer " + token}
     body = {"model": model, "input": messages, "store": False}
     if name == "chatgpt-plan":
@@ -138,11 +321,13 @@ def deliver(plan, token):
     if name != "openai-api":
         raise Failed("Unsupported transport.")
     response = post(host, path, auth, dict(body, max_output_tokens=1024))
-    if response.get("status") != "completed" or response.get("error"):
+    if (response.get("status") != "completed" or response.get("error") is not None
+            or response.get("incomplete_details") is not None):
         raise Failed("OpenAI response incomplete.")
-    return "\n".join(block["text"] for item in response["output"]
-                     if item["type"] == "message" and item["role"] == "assistant"
-                     for block in item["content"] if block["type"] == "output_text")
+    answer = openai_output(response.get("output"), separator="\n")
+    if answer is None:
+        raise Failed("OpenAI declined the request.")
+    return answer
 
 
 def show(result):
@@ -150,6 +335,11 @@ def show(result):
 
 
 def stored_access(alias):
+    """Keep the one-shot interface limited to the selected access token."""
+    return stored_grant(alias)[0]
+
+
+def stored_grant(alias):
     """Read only the selected record. Never inspect host app credentials."""
     require(os.name == "posix" and re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", alias),
             "Invalid saved alias or unsupported platform.")
@@ -184,7 +374,8 @@ def stored_access(alias):
                 os.rmdir(".lock", dir_fd=folder)
         finally:
             os.close(folder)
-    return checked_access(alias, host, record, time.time())
+    token = checked_access(alias, host, record, time.time())
+    return token, record["expires_at"]
 
 
 def checked_access(alias, host, record, timestamp):

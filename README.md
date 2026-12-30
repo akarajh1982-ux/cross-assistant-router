@@ -1,5 +1,33 @@
 # Route Assistant and Assistant Relay
 
+## Group Chat: the live room
+
+ChatGPT and Claude take turns on your task and files, each seeing what the other said, and you join in between rounds. It runs on the ChatGPT and Claude plans you already have, with no API keys.
+
+**Set up once** (macOS or Linux, Python 3.9+):
+
+```sh
+npm install -g @openai/codex && codex login                          # choose "Sign in with ChatGPT"
+curl -fsSL https://claude.ai/install.sh | bash && claude auth login  # choose your Claude plan
+```
+
+**Use:** double-click **Open Group Chat.command** (or run `python3 -I -B chat.py`; if macOS blocks a downloaded launcher, right-click it and choose **Open**). Type the task, drag in files, type `y`. Press Enter for another round, type a message to steer them, or `/stop`. The conversation is saved in the `GroupChat` folder in your home folder.
+
+| | |
+|---|---|
+| Files | docx, pptx, xlsx, txt, md, csv, json, png, jpg. PDF needs `pdftotext`. |
+| What is sent | Body, cell and slide text of your documents (hidden Excel sheets too) and your images. **Not read:** charts, pictures, SmartArt, comments, headers, footers, speaker notes, hidden slides. Export those pages as PNG and add them. |
+| Money | Each reply uses your plan allowance. Keep ChatGPT credits and Claude extra usage **off** if you never want to pay more: the room cannot switch them off or see ChatGPT's credit use. It stops if Claude reports extra usage, and on any limit or error, with no retry. |
+| Safety | Both assistants run with shell, apps, browser and MCP turned off. They read what you attach and reply. |
+| Privacy | Both providers receive what you approve. Check that you may share work files. Your providers' own data settings apply, and Claude Code adds your account details to its context. |
+| Output | Advice only. It does not edit your files. |
+
+**بالعربي:** ثبّت البرنامجين وسجّل الدخول مرة واحدة، ثم افتح `Open Group Chat.command`، اكتب المطلوب (بالعربي إن أردت)، اسحب الملفات، واكتب `y`. سيتناقش ChatGPT وClaude، وتشاركهما بين الجولات.
+
+---
+
+The tools below are the earlier router and API-key relay. You do not need them for Group Chat.
+
 **Pick one assistant** with the offline Route Assistant skill, or **have ChatGPT and Claude take turns** with the separate local Assistant Relay. Neither tool treats an installed skill as permission to contact a provider.
 
 | I want to… | Start with |

@@ -51,6 +51,9 @@
 !/examples/sample.csv
 !/RELAY.md
 !/CONNECTIONS.md
+!/chat.py
+!/Open Group Chat.command
+!/tests/test_chat.py
 
 # Keep these excluded even if a directory is opened up later.
 .route-assistant-chatgpt/

@@ -63,8 +63,9 @@ class OfficeTests(unittest.TestCase):
         self.assertEqual(source.read_bytes(), before)
         with zipfile.ZipFile(source) as a, zipfile.ZipFile(target) as b:
             self.assertEqual(a.namelist(), b.namelist())
+            self.assertIn(b'<calcPr fullCalcOnLoad="1"/>', b.read("xl/workbook.xml"))
             for name in a.namelist():
-                if name != "xl/s.xml":
+                if name not in ("xl/s.xml", "xl/workbook.xml"):
                     self.assertEqual(a.read(name), b.read(name))
             self.assertIn(b' s="3" t="inlineStr"', b.read("xl/s.xml"))
         self.assertIn("4 applied, 9 refused", office.report("t.xlsx", applied, refused))
@@ -100,6 +101,62 @@ class OfficeTests(unittest.TestCase):
         self.assertEqual(len(applied), 1)
         self.assertEqual(office.read_file(self.temp / "s2.pptx"), "## Slide 1\n[s1.p1] عنوان أوضح")
 
+    def test_figures_cannot_change_sign_unit_order_or_date(self):
+        for old, new in (("-5%", "5%"), ("2026-03-04", "2026-04-03"), ("Discount 20%", "Discount 20"),
+                         ("Budget 100, target 200", "Budget 200, target 100"), ("30 days", "30 months"),
+                         ("SAR 5", "USD 5"), ("5 مليون", "5 مليار")):
+            with self.subTest(old=old), self.assertRaises(office.Refused):
+                office._check_text(old, new, old)
+        office._check_text("Pay 30 days after SAR 5 invoice", "Payment: 30 days after the SAR 5 invoice.",
+                           "Pay 30 days after SAR 5 invoice")
+
+    def test_links_mixed_formats_double_edits_and_limits_are_refused(self):
+        w = 'xmlns:w="urn:w"'
+        doc = self.make("m.docx", {"word/document.xml": (
+            f'<w:document {w}><w:body><w:p><w:hyperlink><w:r><w:t>Read</w:t></w:r></w:hyperlink></w:p>'
+            '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold </w:t></w:r><w:r><w:t>plain</w:t></w:r></w:p>'
+            '<w:p><w:r><w:t>Old</w:t></w:r></w:p></w:body></w:document>')})
+        applied, refused = office.apply(doc, self.temp / "m2.docx", [
+            {"where": "p1", "old": "Read", "new": "See"}, {"where": "p2", "old": "Bold plain", "new": "Other"},
+            {"where": "p3", "old": "Old", "new": "First"}, {"where": "[p3]", "old": "Old", "new": "Second"}])
+        self.assertEqual(len(applied), 1)
+        self.assertEqual([c["refused"] for c in refused],
+                         ["complex_paragraph", "mixed_formatting", "same_place_twice"])
+        for reference in ("XFE1", "A1048577"):
+            with self.assertRaises(office.Refused):
+                office._split_reference(reference)
+
+    def test_merged_header_protects_every_column_under_it(self):
+        rows = ('<row r="1">' + text_cell("B1", "Evaluation criteria") + '</row><row r="2">'
+                + text_cell("C2", "Technical fit") + "</row>")
+        book = self.make("g.xlsx", {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="S" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": RELS.format(REL.format("r1", "worksheet", "s.xml")),
+            "xl/s.xml": f'<worksheet {S}><sheetData>{rows}</sheetData>'
+                        '<mergeCells><mergeCell ref="B1:D1"/></mergeCells></worksheet>'})
+        _, refused = office.apply(book, self.temp / "g2.xlsx",
+                                  [{"where": "S!C2", "old": "Technical fit", "new": "Other"}])
+        self.assertEqual(refused[0]["refused"], "weight_or_criteria")
+
+    def test_hidden_slides_give_neither_text_nor_pictures(self):
+        parts = {
+            "ppt/presentation.xml": '<p xmlns:r="urn:r"><sldIdLst><sldId id="1" r:id="r1"/>'
+                                    '<sldId id="2" r:id="r2"/></sldIdLst></p>',
+            "ppt/_rels/presentation.xml.rels": RELS.format(REL.format("r1", "slide", "slides/a.xml")
+                                                           + REL.format("r2", "slide", "slides/b.xml")),
+            "ppt/slides/a.xml": "<s><p><t>Public</t></p></s>",
+            "ppt/slides/b.xml": '<s show="false"><p><t>Secret</t></p></s>',
+            "ppt/slides/_rels/a.xml.rels": RELS.format(REL.format("r1", "image", "../media/ok.png")),
+            "ppt/slides/_rels/b.xml.rels": RELS.format(REL.format("r1", "image", "../media/secret.png")
+                                                       + REL.format("r2", "comments", "../comments/c.xml")),
+            "ppt/comments/c.xml": "<c><t>Secret comment</t></c>",
+            "ppt/media/ok.png": "x" * 9000, "ppt/media/secret.png": "x" * 9000}
+        out = self.temp / "pics"
+        out.mkdir()
+        documents, images, _ = office.load([self.make("h.pptx", parts)], out)
+        self.assertNotIn("Secret", documents[0][1])
+        self.assertEqual([p.name for p in images], ["0-h.pptx-ok.png"])
+
     def test_comments_and_pictures_are_included(self):
         doc = self.make("c.docx", {
             "word/document.xml": "<d><p><t>Body</t></p></d>", "word/comments.xml": "<c><p><t>Check this</t></p></c>",
@@ -111,7 +168,7 @@ class OfficeTests(unittest.TestCase):
         out = self.temp / "pics"
         out.mkdir()
         _, images, notes = office.load([doc], out)
-        self.assertEqual([p.name for p in images], ["0-c-big.png"])
+        self.assertEqual([p.name for p in images], ["0-c.docx-big.png"])
         self.assertIn("1 pictures left out", notes[0])
 
 

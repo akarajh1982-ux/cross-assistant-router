@@ -96,11 +96,14 @@ class Room:
             folder.mkdir()
             self.documents, self.images, self.notes = chat.load(self.paths, folder if pictures else None)
             self.history = [("Human", task.strip())]
+            generation = self.generation
 
         def work():
             chat.check_sign_in()
             money = chat.money_check()
             with self.lock:
+                if generation != self.generation:
+                    return
                 self.money = [{"state": s, "detail": d} for s, d in money]
                 if any(s == "paid" for s, _ in money) and not chat.ALLOW_PAID:
                     raise Stop(" ".join(d for s, d in money if s == "paid"))
@@ -109,6 +112,13 @@ class Room:
                 self.ready = True
 
         self._start("checking", work)
+
+    def edit(self):
+        """The user changed something after the check: what was reviewed no longer counts."""
+        with self.lock:
+            self._idle()
+            if not self.approved:
+                self.ready = False
 
     def round(self, message):
         """The click that calls this is the approval to send."""
@@ -121,6 +131,7 @@ class Room:
             self.approved = True
             history = list(self.history)
             generation = self.generation
+            documents, images = self.documents, self.images
 
         def say(text):
             with self.lock:
@@ -130,7 +141,7 @@ class Room:
 
         def work():
             try:
-                chat.turn(history, self.documents, self.images, {}, say)
+                chat.turn(history, documents, images, {}, say)
             finally:
                 with self.lock:
                     if generation == self.generation:
@@ -145,10 +156,14 @@ class Room:
             if not self.approved:
                 raise Stop("Have at least one round first.")
             self.changes, self.outputs, self.result = [], [], ""
+            generation = self.generation
+            history, documents, images = list(self.history), self.documents, self.images
 
         def work():
-            found = chat.propose(self.history, self.documents, self.images, {}, self._say)
+            found = chat.propose(history, documents, images, {}, self._say)
             with self.lock:
+                if generation != self.generation:
+                    return
                 self.changes = [dict(change, id=i) for i, change in enumerate(found)]
                 self.result = "proposed" if found else "none"
 
@@ -201,6 +216,7 @@ class Room:
             generation = self.generation
 
         def run():
+            chat.begin()
             error = ""
             try:
                 work()
@@ -284,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                 if url.path == "/api/prepare":
                     room.prepare(str(data.get("task", "")), str(data.get("protect", "")),
                                  data.get("pictures") is True, data.get("allow_paid") is True)
+                elif url.path == "/api/edit":
+                    room.edit()
                 elif url.path == "/api/round":
                     room.round(str(data.get("message", "")))
                 elif url.path == "/api/propose":

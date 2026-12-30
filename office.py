@@ -1,8 +1,9 @@
 """Read documents for the room, and write approved text changes into copies of them.
 
-Editing splices only the changed cell or paragraph into the original XML, so every other
-byte of the file is kept. Formulas, numbers and weight/criteria cells are never changed.
+Editing splices only the changed cell or paragraph into the original XML, so the rest of the
+file is kept (a workbook is also told to recalculate on open). Formulas, numbers and weight/criteria cells are never changed.
 """
+import os
 import posixpath
 import re
 import shutil
@@ -79,7 +80,21 @@ def _slides(archive):
     for number, entry in enumerate(listed, 1):
         rel = next(v for k, v in entry.attrib.items() if k.endswith("}id"))
         target = rels[rel][1]
-        yield number, target, _xml(archive, target).get("show") == "0"
+        yield number, target, _xml(archive, target).get("show") in ("0", "false", "off")
+
+
+def _visible(archive):
+    """Parts reachable from the slides that are shown: the only ones whose extras and pictures are read."""
+    found, queue = set(), [part for _, part, hidden in _slides(archive) if not hidden]
+    while queue:
+        part = queue.pop()
+        if part in found:
+            continue
+        found.add(part)
+        for kind, target in _rels(archive, part).values():
+            if kind not in ("slide", "slideLayout", "slideMaster", "notesMaster") and target in archive.namelist():
+                queue.append(target)
+    return found
 
 
 def _sheets(archive):
@@ -225,7 +240,8 @@ def read_file(path):
         elif kind in OFFICE:
             with _open(path) as archive:
                 lines = OFFICE[kind](archive)
-                text = "\n".join(lines + _extras(archive, archive.namelist()))
+                names = _visible(archive) if kind == ".pptx" else archive.namelist()
+                text = "\n".join(lines + _extras(archive, names))
         elif kind == ".pdf":
             text = _pdf_text(path)
         else:
@@ -244,18 +260,21 @@ def _pictures(path, folder, room):
     kind, found, left = path.suffix.lower(), [], 0
     if kind in OFFICE:
         with _open(path) as archive:
+            visible = _visible(archive) if kind == ".pptx" else None
             for item in archive.infolist():
+                if visible is not None and item.filename not in visible:
+                    continue
                 suffix = Path(item.filename).suffix.lower()
                 if "/media/" not in item.filename or item.file_size < MIN_PICTURE:
                     continue
                 if suffix not in IMAGES or item.file_size > MAX_IMAGE or len(found) >= room:
                     left += 1
                     continue
-                target = Path(folder) / f"{len(found)}-{path.stem}-{Path(item.filename).name}"
+                target = Path(folder) / f"{MAX_IMAGES - room + len(found)}-{path.name}-{Path(item.filename).name}"
                 target.write_bytes(archive.read(item))
                 found.append(target)
     elif kind == ".pdf" and shutil.which("pdftoppm") and room:
-        prefix = Path(folder) / f"{path.stem}-page"
+        prefix = Path(folder) / f"{MAX_IMAGES - room}-{path.name}-page"
         subprocess.run([shutil.which("pdftoppm"), "-png", "-r", "80", "-l", str(room), str(path), str(prefix)],
                        check=False, timeout=180, capture_output=True)
         found = sorted(p for p in Path(folder).glob(f"{prefix.name}*.png") if p.stat().st_size <= MAX_IMAGE)
@@ -335,8 +354,15 @@ def _splice(data, edits):
     return data
 
 
+_UNIT = (r"(?:[%٪$€£]|(?:SAR|USD|AED|EUR|GBP|million|billion|thousand|days?|weeks?|months?|years?|hours?|"
+         r"ريال|دولار|درهم|مليون|مليار|ألف|يوم|أيام|أسبوع|أسابيع|شهر|أشهر|سنة|سنوات|ساعة)(?!\w))")
+_NUMBER = re.compile(r"(?:(?<![\w.])[-−+]\s?)?(?:(?:[$€£]|(?:SAR|USD|AED|EUR|GBP)\s?))?"
+                     r"\d+(?:[.,:/\-]\d+)*(?:\s?" + _UNIT + ")?", re.IGNORECASE)
+
+
 def _numbers(text):
-    return sorted(re.findall(r"\d+(?:[.,]\d+)*", text))
+    """Figures in reading order, with sign, currency and unit, so none of those can silently change."""
+    return [re.sub(r"\s", "", match).casefold() for match in _NUMBER.findall(text)]
 
 
 class Refused(Exception):
@@ -354,14 +380,29 @@ def _check_text(old, new, expected):
         raise Refused("text_not_allowed")
 
 
+def _format(data, spans, run):
+    """A run's formatting, ignoring spell-check and language marks."""
+    properties = next(iter(_inside(spans, run, ("rPr",))), None)
+    if not properties:
+        return b""
+    raw = data[properties[1]:properties[2]]
+    raw = re.sub(rb"""\s(?:lang|altLang|dirty|err|noProof)=("[^"]*"|'[^']*')""", b"", raw)
+    raw = re.sub(rb"<(?:w:)?(?:lang|noProof)\b[^>]*/>", b"", raw)
+    return b"" if re.fullmatch(rb"<[\w:]*rPr\s*/>|<[\w:]*rPr\s*>\s*</[\w:]*rPr>", raw) else raw
+
+
 def _paragraph_edit(data, spans, number, old, new):
     paragraphs = [s for s in spans if s[0] == "p"]
     if not 1 <= number <= len(paragraphs):
         raise Refused("no_such_place")
     node = paragraphs[number - 1]
-    if _inside(spans, node, ("p", "fld", "fldSimple", "instrText", "ins", "del", "oMath", "br", "tab")):
+    if _inside(spans, node, ("p", "fld", "fldSimple", "instrText", "ins", "del", "oMath", "br", "tab",
+                             "hyperlink", "hlinkClick", "footnoteReference", "endnoteReference")):
         raise Refused("complex_paragraph")
     texts = _inside(spans, node, ("t",))
+    if len({_format(data, spans, run) for run in _inside(spans, node, ("r",))
+            if _inside(spans, run, ("t",))}) > 1:
+        raise Refused("mixed_formatting")
     current = "".join(ET.fromstring(b"<a>%s</a>" % data[t[3]:t[4]]).text or "" for t in texts)
     _check_text(current, new, old)
     edits = []
@@ -380,6 +421,8 @@ def _split_reference(reference):
     column = 0
     for letter in match.group(1):
         column = column * 26 + ord(letter) - 64
+    if column > 16384 or int(match.group(2)) > 1048576:
+        raise Refused("no_such_place")
     return column, int(match.group(2))
 
 
@@ -389,19 +432,24 @@ def _box(area):
     return c1, r1, c2, r2
 
 
-def _protected(cells, column, row, words):
+def _protected(cells, column, row, words, merged):
     """A weight or criteria header above, or a label to the left, protects the cell."""
     for reference, value, _formula, kind, _style in cells:
-        other_column, other_row = _split_reference(reference)
-        header = (other_column == column and other_row <= row) or (other_row == row and other_column <= column)
-        # Long sentences that merely mention weights are not headers.
-        if header and kind in ("s", "str", "inlineStr") and len(value) <= 60:
-            if any(word in value.casefold() for word in words):
+        first_column, first_row = _split_reference(reference)
+        last_column, last_row = next(((c2, r2) for c1, r1, c2, r2 in merged if (c1, r1) == (first_column, first_row)),
+                                     (first_column, first_row))
+        header = (first_column <= column <= last_column and first_row <= row) or (
+            first_row <= row <= last_row and first_column <= column)
+        if header and kind in ("s", "str", "inlineStr"):
+            text = value.casefold()
+            # Long sentences that merely mention weights are not headers. Words the user named always count.
+            if any(word in text for word in words[len(PROTECTED):]) or (
+                    len(value) <= 60 and any(word in text for word in words[:len(PROTECTED)])):
                 return True
     return False
 
 
-def _cell_edit(data, spans, cells, reference, old, new, words, tables, merged):
+def _cell_edit(data, spans, cells, reference, old, new, words, tables, merged, rich):
     column, row = _split_reference(reference)
     existing = next((c for c in cells if c[0] == reference), None)
     value, formula, kind = existing[1:4] if existing else ("", None, None)
@@ -409,20 +457,22 @@ def _cell_edit(data, spans, cells, reference, old, new, words, tables, merged):
         raise Refused("formula")
     if value and kind not in ("s", "str", "inlineStr"):
         raise Refused("number_or_date")
-    if _protected(cells, column, row, words):
+    if _protected(cells, column, row, words, merged):
         raise Refused("weight_or_criteria")
     if any(c1 <= column <= c2 and r1 == row for c1, r1, c2, _ in tables):
         raise Refused("table_header")
     if any(c1 <= column <= c2 and r1 <= row <= r2 and (column, row) != (c1, r1) for c1, r1, c2, r2 in merged):
         raise Refused("merged_cell")
     _check_text(value, new, old)
+    node = next((s for s in spans if s[0] == "c" and s[5].get("r") == reference), None)
+    if node and (_inside(spans, node, ("r",)) or (kind == "s" and reference in rich)):
+        raise Refused("mixed_formatting")
 
     def cell(prefix, style):
         style = f' s="{style}"' if style else ""
         return (f'<{prefix}c r="{reference}"{style} t="inlineStr"><{prefix}is><{prefix}t xml:space="preserve">'
                 f"{escape(new)}</{prefix}t></{prefix}is></{prefix}c>").encode()
 
-    node = next((s for s in spans if s[0] == "c" and s[5].get("r") == reference), None)
     if node:
         return (node[1], node[2], cell(_prefix(data, node), node[5].get("s")))
     rows = [s for s in spans if s[0] == "row"]
@@ -438,6 +488,32 @@ def _cell_edit(data, spans, cells, reference, old, new, words, tables, merged):
         prefix = _prefix(data, target)
         return (target[1], target[2], data[target[1]:target[3] - 2] + b">" + xml + f"</{prefix}row>".encode())
     return (target[4], target[4], xml)
+
+
+def _rich_cells(archive, part):
+    """Cells whose shared string mixes formats: replacing the text would flatten it."""
+    if "xl/sharedStrings.xml" not in archive.namelist():
+        return set()
+    rich = {str(i) for i, item in enumerate(_all(_xml(archive, "xl/sharedStrings.xml"), "si"))
+            if any(True for _ in _all(item, "rPr"))}
+    return {c.get("r") for c in _all(_xml(archive, part), "c")
+            if c.get("t") == "s" and any(v.text in rich for v in _all(c, "v"))}
+
+
+def _recalculate(data):
+    """Ask Excel to recalculate everything when the copy is opened."""
+    spans = _spans(data)
+    node = next((s for s in spans if s[0] == "calcPr"), None)
+    if node:
+        tag = data[node[1]:node[3]]
+        tag = re.sub(rb"""\sfullCalcOnLoad=("[^"]*"|'[^']*')""", b"", tag)
+        cut = -2 if tag.endswith(b"/>") else -1
+        return _splice(data, [(node[1], node[3], tag[:cut] + b' fullCalcOnLoad="1"' + tag[cut:])])
+    # calcPr belongs right after sheets, external references and defined names.
+    after = [s for s in spans if s[0] in ("sheets", "functionGroups", "externalReferences", "definedNames")]
+    end = max(s[2] for s in after)
+    name = _prefix(data, after[0])
+    return data[:end] + f'<{name}calcPr fullCalcOnLoad="1"/>'.encode() + data[end:]
 
 
 def apply(source, target, changes, protect=()):
@@ -458,8 +534,6 @@ def apply(source, target, changes, protect=()):
         for change in changes:
             where, old, new = (str(change.get(k, "")) for k in ("where", "old", "new"))
             try:
-                if where in seen:
-                    raise Refused("same_place_twice")
                 if kind == ".xlsx":
                     sheet, _, reference = where.rpartition("!")
                     part = sheets.get(sheet.strip("'"))
@@ -471,6 +545,9 @@ def apply(source, target, changes, protect=()):
                     part = slides.get(int(match.group(1))) if match else None
                 if not part:
                     raise Refused("no_such_place")
+                place = (part, reference if kind == ".xlsx" else int(match.group(1 if kind == ".docx" else 2)))
+                if place in seen:
+                    raise Refused("same_place_twice")
                 if part not in parsed:
                     data = archive.read(part)
                     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -482,26 +559,35 @@ def apply(source, target, changes, protect=()):
                               if k == "table"]
                     merged = [_box(s[5]["ref"]) for s in spans if s[0] == "mergeCell"]
                     edit = _cell_edit(data, spans, list(_cells(archive, part, shared)), reference,
-                                      old, new, words, tables, merged)
-                    if any(e[0] == e[1] == edit[0] for e in edits.get(part, ())) or any(
-                            e[0] == edit[0] for e in edits.get(part, ())):
+                                      old, new, words, tables, merged, _rich_cells(archive, part))
+                    if any(e[0] == edit[0] for e in edits.get(part, ())):
                         raise Refused("apply_separately")
                     edits.setdefault(part, []).append(edit)
                 else:
                     number = int(match.group(1 if kind == ".docx" else 2))
                     edits.setdefault(part, []).extend(_paragraph_edit(data, spans, number, old, new))
-                seen.add(where)
+                seen.add(place)
                 applied.append(change)
             except Refused as reason:
                 refused.append(dict(change, refused=str(reason)))
         if applied:
-            with zipfile.ZipFile(target, "w") as out:
-                for item in archive.infolist():
-                    data = archive.read(item)
-                    if item.filename in edits:
-                        data = _splice(data, edits[item.filename])
-                        ET.fromstring(data)  # never ship a part that does not parse
-                    out.writestr(item, data)
+            if kind == ".xlsx":
+                data = archive.read("xl/workbook.xml")
+                changed = _recalculate(data)
+                edits["xl/workbook.xml"] = [(0, len(data), changed)]
+            partial = target.with_name(target.name + ".partial")
+            try:
+                with zipfile.ZipFile(partial, "w") as out:
+                    for item in archive.infolist():
+                        data = archive.read(item)
+                        if item.filename in edits:
+                            data = _splice(data, edits[item.filename])
+                            ET.fromstring(data)  # never ship a part that does not parse
+                        out.writestr(item, data)
+                os.replace(partial, target)
+            finally:
+                if partial.exists():
+                    partial.unlink()
     return applied, refused
 
 

@@ -65,19 +65,35 @@ def _environment(binary):
 
 
 _ACTIVE = set()
+_EPOCH = 0
+_MINE = threading.local()
+
+
+def begin():
+    """Call in the thread that is about to talk to the assistants."""
+    _MINE.epoch = _EPOCH
 
 
 def cancel():
-    """Kill any reply in progress."""
+    """Kill any reply in progress, and stop its thread from starting another."""
+    global _EPOCH
+    _EPOCH += 1
     for process in list(_ACTIVE):
         process.kill()
 
 
+def _check_stopped():
+    if getattr(_MINE, "epoch", _EPOCH) != _EPOCH:
+        raise Stop("Stopped by you.")
+
+
 def _run(command, text, folder):
+    _check_stopped()
     process = subprocess.Popen(command, cwd=folder, env=_environment(command[0]), stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8", errors="replace")
     _ACTIVE.add(process)
     try:
+        _check_stopped()
         out, err = process.communicate(text, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise Stop("No reply in time.") from None
@@ -86,6 +102,7 @@ def _run(command, text, folder):
         if process.poll() is None:
             process.kill()
             process.communicate()
+    _check_stopped()
     return subprocess.CompletedProcess(command, process.returncode, out, err)
 
 
@@ -116,6 +133,7 @@ def check_sign_in():
 
 def chatgpt_money(timeout=30):
     """(state, detail) from Codex's own account report: ok, paid or unknown. Read before every turn."""
+    _check_stopped()
     binary = find("codex")
     lines = queue.Queue()
     with tempfile.TemporaryDirectory() as folder:
@@ -318,9 +336,12 @@ def improve(paths, changes, folder, protect=()):
         mine = [c for c in changes if c["file"] == path.name]
         if not mine:
             continue
-        target = Path(folder) / f"{path.stem} (improved){path.suffix}"
+        number, target = 1, Path(folder) / f"{path.stem} (improved){path.suffix}"
+        while target.exists():
+            number += 1
+            target = Path(folder) / f"{path.stem} (improved {number}){path.suffix}"
         good, bad = office.apply(path, target, mine, protect)
-        notes = target.with_name(f"{path.stem} (changes).md")
+        notes = Path(folder) / f"{target.name} (changes).md"
         notes.write_text(office.report(path.name, good, bad), encoding="utf-8")
         written += ([target] if good else []) + [notes]
         applied += good

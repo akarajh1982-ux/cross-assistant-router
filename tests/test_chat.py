@@ -126,6 +126,14 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(chat.read_file(copy), "[p1] Offer received")
         self.assertEqual(chat.read_file(doc), "[p1] Offer")
 
+    def test_a_stopped_thread_cannot_start_another_request(self):
+        chat.begin()
+        chat.cancel()
+        with self.assertRaises(chat.Stop):
+            chat.ask_chatgpt("Review", [])
+        chat.begin()
+        self.assertEqual(chat.ask_chatgpt("Review", []), "draft-4821")
+
     def test_nothing_sent_without_approval(self):
         status, said = self.room("Review", "", "n")
         self.assertEqual((status, "replying" in said), (0, False))

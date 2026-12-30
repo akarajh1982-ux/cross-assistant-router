@@ -72,24 +72,24 @@ const TOKEN = new URLSearchParams(location.search).get("t");
 const WORDS = {
  en: {lang:"العربية", reset:"New conversation", step1:"What should they work on?", taskHint:"e.g. Review this RFP tracker and tell me what is missing",
   drop:"Drag files here or", choose:"choose files", pictures:"Also send pictures found inside the files", protectHint:"Columns or rows that must never be edited, comma separated (weights and criteria are already protected)",
-  paid:"Allow paid credits or extra usage (leave off to never pay more)", prepare:"Check files and billing", willSend:"OpenAI and Anthropic will both receive your task and:",
+  paid:"Allow paid credits or extra usage. Off: stop when either could be charged. The one-line Claude test runs before that is known.", prepare:"Check files and billing", willSend:"OpenAI and Anthropic will both receive your task and:",
   chars:"characters of text", image:"picture", nothing:"no files", messageHint:"Your reply (optional)", whole:"Includes hidden Excel sheets, comments and speaker notes. Hidden slides are left out.", sends:"Pressing send gives both OpenAI and Anthropic the task, files and the whole conversation above.",
   send:"Send to ChatGPT and Claude", propose:"Propose improvements to the files", stop:"Stop", checking:"Checking sign-in and billing…", sending:"Working…", proposing:"Preparing changes…",
   Human:"You", pick:"Choose the changes you approve", apply:"Create improved copy", none:"No changes were proposed.", saved:"Your improved copy (the original is unchanged):",
   applied:"applied", stopped:"Stopped. Nothing is retried. ", ok:"✓ ", warn:"⚠ ",
   formula:"refused: formula", number_or_date:"refused: number or date", weight_or_criteria:"refused: weight or criteria", table_header:"refused: table header",
   merged_cell:"refused: merged cell", old_text_does_not_match:"refused: current text differs", numbers_would_change:"refused: would change numbers",
-  complex_paragraph:"refused: complex paragraph", no_such_place:"refused: no such place", row_does_not_exist:"refused: row does not exist"},
+  complex_paragraph:"refused: complex paragraph", mixed_formatting:"refused: mixed formatting", same_place_twice:"refused: same place twice", no_such_place:"refused: no such place", row_does_not_exist:"refused: row does not exist"},
  ar: {lang:"English", reset:"محادثة جديدة", step1:"ما المطلوب منهما؟", taskHint:"مثال: راجعا متابعة طلب العروض وحددا النواقص",
   drop:"اسحب الملفات هنا أو", choose:"اختر ملفات", pictures:"أرسل أيضاً الصور الموجودة داخل الملفات", protectHint:"أعمدة أو صفوف لا تُعدَّل أبداً، مفصولة بفواصل (الأوزان والمعايير محمية أصلاً)",
-  paid:"اسمح بالرصيد المدفوع أو الاستخدام الإضافي (اتركه مقفلاً حتى لا تدفع أكثر)", prepare:"افحص الملفات والفوترة", willSend:"ستستلم OpenAI وAnthropic المهمة وما يلي:",
+  paid:"اسمح بالرصيد المدفوع أو الاستخدام الإضافي. وهو مقفل تتوقف الغرفة إن أمكن الخصم، لكن اختبار Claude القصير يسبق معرفة ذلك.", prepare:"افحص الملفات والفوترة", willSend:"ستستلم OpenAI وAnthropic المهمة وما يلي:",
   chars:"حرفاً من النص", image:"صورة", nothing:"لا توجد ملفات", messageHint:"ردك (اختياري)", whole:"يشمل ذلك أوراق Excel المخفية والتعليقات وملاحظات المتحدث. الشرائح المخفية لا تُرسل.", sends:"الضغط على الإرسال يعطي OpenAI وAnthropic المهمة والملفات وكامل المحادثة أعلاه.",
   send:"أرسل إلى ChatGPT وClaude", propose:"اقترحا تحسينات على الملفات", stop:"إيقاف", checking:"جارٍ فحص الدخول والفوترة…", sending:"جارٍ العمل…", proposing:"جارٍ تحضير التعديلات…",
   Human:"أنت", pick:"اختر التعديلات التي تعتمدها", apply:"أنشئ النسخة المحسّنة", none:"لم تُقترح تعديلات.", saved:"نسختك المحسّنة (الأصل لم يتغير):",
   applied:"طُبّق", stopped:"توقفت الغرفة، ولن تُعاد المحاولة. ", ok:"✓ ", warn:"⚠ ",
   formula:"مرفوض: صيغة", number_or_date:"مرفوض: رقم أو تاريخ", weight_or_criteria:"مرفوض: وزن أو معيار", table_header:"مرفوض: عنوان جدول",
   merged_cell:"مرفوض: خلية مدمجة", old_text_does_not_match:"مرفوض: النص الحالي مختلف", numbers_would_change:"مرفوض: يغيّر الأرقام",
-  complex_paragraph:"مرفوض: فقرة مركبة", no_such_place:"مرفوض: الموضع غير موجود", row_does_not_exist:"مرفوض: الصف غير موجود"}
+  complex_paragraph:"مرفوض: فقرة مركبة", mixed_formatting:"مرفوض: تنسيق مختلط", same_place_twice:"مرفوض: الموضع نفسه مرتين", no_such_place:"مرفوض: الموضع غير موجود", row_does_not_exist:"مرفوض: الصف غير موجود"}
 };
 let lang = navigator.language.startsWith("en") ? "en" : "ar";
 let state = null, shown = "", chosen = new Set(), sending = false;
@@ -201,6 +201,7 @@ for (const type of ["dragenter", "dragover", "dragleave", "drop"]) $("drop").add
   if (type === "drop") upload([...e.dataTransfer.files]);
 });
 $("prepare").addEventListener("click", () => act("/api/prepare", {task: $("task").value, protect: $("protect").value, pictures: $("pictures").checked, allow_paid: $("paid").checked}));
+for (const id of ["task", "protect", "pictures", "paid"]) $(id).addEventListener("input", () => { if (state && state.ready && !state.approved) { state.ready = false; shown = ""; render(); act("/api/edit", {}); } });
 $("send").addEventListener("click", async () => { if (await act("/api/round", {message: $("message").value})) $("message").value = ""; });
 $("propose").addEventListener("click", () => { chosen.clear(); act("/api/propose", {}); });
 $("stop").addEventListener("click", () => { sending = false; act("/api/stop", {}); });

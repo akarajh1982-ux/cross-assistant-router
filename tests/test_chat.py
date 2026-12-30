@@ -134,6 +134,14 @@ class ChatTests(unittest.TestCase):
         chat.begin()
         self.assertEqual(chat.ask_chatgpt("Review", []), "draft-4821")
 
+    def test_stop_before_the_worker_starts(self):
+        asked = chat.epoch()
+        chat.cancel()
+        chat.begin(asked)
+        with self.assertRaises(chat.Stop):
+            chat.ask_chatgpt("Review", [])
+        chat.begin()
+
     def test_nothing_sent_without_approval(self):
         status, said = self.room("Review", "", "n")
         self.assertEqual((status, "replying" in said), (0, False))

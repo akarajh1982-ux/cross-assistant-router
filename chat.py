@@ -300,6 +300,7 @@ Answer with ONLY a JSON array, no prose. Each item:
 Addresses: xlsx "Sheet name!B4" ("old" is "" for an empty cell in an existing row); docx "p12"; pptx "s3.p2".
 Never change or add a number, date, amount, weight or evaluation criterion, and never touch a formula.
 Keep every figure and its unit in "new" exactly as in "old". Do not write cell addresses or other digits in "new".
+Write "reason" in the language of the human's task, and "new" in the language of the file.
 Do not invent owners, deadlines or facts. At most 40 items. Return [] if nothing should change."""
 
 

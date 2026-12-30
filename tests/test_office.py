@@ -139,6 +139,16 @@ class OfficeTests(unittest.TestCase):
                                   [{"where": "S!C2", "old": "Technical fit", "new": "Other"}])
         self.assertEqual(refused[0]["refused"], "weight_or_criteria")
 
+    def test_cells_filled_by_an_array_formula_are_refused(self):
+        rows = ('<row r="1"><c r="A1" t="str"><f t="array" ref="A1:B1">X</f><v>x</v></c>'
+                '<c r="B1" t="str"><v>spread</v></c></row>')
+        book = self.make("a.xlsx", {
+            "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="S" r:id="r1"/></sheets></workbook>',
+            "xl/_rels/workbook.xml.rels": RELS.format(REL.format("r1", "worksheet", "s.xml")),
+            "xl/s.xml": f'<worksheet {S}><sheetData>{rows}</sheetData></worksheet>'})
+        _, refused = office.apply(book, self.temp / "a2.xlsx", [{"where": "S!B1", "old": "spread", "new": "y"}])
+        self.assertEqual(refused[0]["refused"], "formula")
+
     def test_hidden_slides_give_neither_text_nor_pictures(self):
         parts = {
             "ppt/presentation.xml": '<p xmlns:r="urn:r"><sldIdLst><sldId id="1" r:id="r1"/>'

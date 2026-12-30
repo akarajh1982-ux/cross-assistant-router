@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Group Chat · ChatGPT + Claude</title>
+<style nonce="{{NONCE}}">
+:root { color-scheme: light dark; --line: #8884; --soft: #8881; --accent: #2563eb; --bad: #c0392b; }
+* { box-sizing: border-box; }
+body { font: 16px/1.6 system-ui, "Segoe UI", Tahoma, sans-serif; max-width: 860px; margin: 0 auto; padding: 16px; }
+header { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+h1 { font-size: 1.3rem; margin: 0; } h2 { font-size: 1.05rem; margin: 0 0 8px; }
+section { border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin: 14px 0; }
+textarea, input[type=text] { width: 100%; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+button, .file { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+button.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:disabled { opacity: .45; cursor: default; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+.drop { border: 2px dashed var(--line); border-radius: 10px; padding: 14px; text-align: center; margin-top: 10px; }
+.drop.over { border-color: var(--accent); }
+.msg { border-radius: 10px; padding: 10px 14px; margin: 10px 0; background: var(--soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg b { display: block; }
+.ChatGPT { border-inline-start: 4px solid #10a37f; } .Claude { border-inline-start: 4px solid #d97757; } .Human { border-inline-start: 4px solid var(--accent); }
+.error { border-color: var(--bad); color: var(--bad); }
+.change { display: flex; gap: 10px; border-bottom: 1px solid var(--line); padding: 8px 0; }
+.change > div { flex: 1; overflow-wrap: anywhere; }
+del { opacity: .7; } ins { text-decoration: none; font-weight: 600; }
+small { opacity: .75; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Group Chat · ChatGPT + Claude</h1>
+  <div><button id="lang" type="button"></button> <button id="reset" type="button" data-t="reset"></button></div>
+</header>
+
+<section id="setup">
+  <h2 data-t="step1"></h2>
+  <textarea id="task" rows="3" dir="auto" data-p="taskHint"></textarea>
+  <div class="drop" id="drop">
+    <span data-t="drop"></span>
+    <label class="file"><span data-t="choose"></span>
+      <input id="files" type="file" multiple hidden accept=".docx,.pptx,.xlsx,.pdf,.txt,.md,.csv,.json,.png,.jpg,.jpeg"></label>
+    <div id="names"></div>
+  </div>
+  <div class="row"><label><input type="checkbox" id="pictures" checked> <span data-t="pictures"></span></label></div>
+  <div class="row"><input type="text" id="protect" dir="auto" data-p="protectHint"></div>
+  <div class="row"><label><input type="checkbox" id="paid"> <span data-t="paid"></span></label></div>
+  <div class="row"><button class="go" id="prepare" type="button" data-t="prepare"></button></div>
+</section>
+
+<section id="manifest" hidden></section>
+<div id="chat" aria-live="polite"></div>
+
+<section id="talk" hidden>
+  <textarea id="message" rows="2" dir="auto" data-p="messageHint"></textarea>
+  <p><small data-t="sends"></small></p>
+  <div class="row">
+    <button class="go" id="send" type="button" data-t="send"></button>
+    <button id="propose" type="button" data-t="propose"></button>
+  </div>
+</section>
+
+<section id="proposals" hidden></section>
+<section id="working" hidden><span id="status"></span> <button id="stop" type="button" data-t="stop"></button></section>
+<section id="error" class="error" role="alert" hidden></section>
+
+<script nonce="{{NONCE}}">
+"use strict";
+const TOKEN = new URLSearchParams(location.search).get("t");
+const WORDS = {
+ en: {lang:"العربية", reset:"New conversation", step1:"What should they work on?", taskHint:"e.g. Review this RFP tracker and tell me what is missing",
+  drop:"Drag files here or", choose:"choose files", pictures:"Also send pictures found inside the files", protectHint:"Columns or rows that must never be edited, comma separated (weights and criteria are already protected)",
+  paid:"Allow paid credits or extra usage (leave off to never pay more)", prepare:"Check files and billing", willSend:"OpenAI and Anthropic will both receive your task and:",
+  chars:"characters of text", image:"picture", nothing:"no files", messageHint:"Your reply (optional)", whole:"Includes hidden Excel sheets, comments and speaker notes. Hidden slides are left out.", sends:"Pressing send gives both OpenAI and Anthropic the task, files and the whole conversation above.",
+  send:"Send to ChatGPT and Claude", propose:"Propose improvements to the files", stop:"Stop", checking:"Checking sign-in and billing…", sending:"Working…", proposing:"Preparing changes…",
+  Human:"You", pick:"Choose the changes you approve", apply:"Create improved copy", none:"No changes were proposed.", saved:"Your improved copy (the original is unchanged):",
+  applied:"applied", stopped:"Stopped. Nothing is retried. ", ok:"✓ ", warn:"⚠ ",
+  formula:"refused: formula", number_or_date:"refused: number or date", weight_or_criteria:"refused: weight or criteria", table_header:"refused: table header",
+  merged_cell:"refused: merged cell", old_text_does_not_match:"refused: current text differs", numbers_would_change:"refused: would change numbers",
+  complex_paragraph:"refused: complex paragraph", no_such_place:"refused: no such place", row_does_not_exist:"refused: row does not exist"},
+ ar: {lang:"English", reset:"محادثة جديدة", step1:"ما المطلوب منهما؟", taskHint:"مثال: راجعا متابعة طلب العروض وحددا النواقص",
+  drop:"اسحب الملفات هنا أو", choose:"اختر ملفات", pictures:"أرسل أيضاً الصور الموجودة داخل الملفات", protectHint:"أعمدة أو صفوف لا تُعدَّل أبداً، مفصولة بفواصل (الأوزان والمعايير محمية أصلاً)",
+  paid:"اسمح بالرصيد المدفوع أو الاستخدام الإضافي (اتركه مقفلاً حتى لا تدفع أكثر)", prepare:"افحص الملفات والفوترة", willSend:"ستستلم OpenAI وAnthropic المهمة وما يلي:",
+  chars:"حرفاً من النص", image:"صورة", nothing:"لا توجد ملفات", messageHint:"ردك (اختياري)", whole:"يشمل ذلك أوراق Excel المخفية والتعليقات وملاحظات المتحدث. الشرائح المخفية لا تُرسل.", sends:"الضغط على الإرسال يعطي OpenAI وAnthropic المهمة والملفات وكامل المحادثة أعلاه.",
+  send:"أرسل إلى ChatGPT وClaude", propose:"اقترحا تحسينات على الملفات", stop:"إيقاف", checking:"جارٍ فحص الدخول والفوترة…", sending:"جارٍ العمل…", proposing:"جارٍ تحضير التعديلات…",
+  Human:"أنت", pick:"اختر التعديلات التي تعتمدها", apply:"أنشئ النسخة المحسّنة", none:"لم تُقترح تعديلات.", saved:"نسختك المحسّنة (الأصل لم يتغير):",
+  applied:"طُبّق", stopped:"توقفت الغرفة، ولن تُعاد المحاولة. ", ok:"✓ ", warn:"⚠ ",
+  formula:"مرفوض: صيغة", number_or_date:"مرفوض: رقم أو تاريخ", weight_or_criteria:"مرفوض: وزن أو معيار", table_header:"مرفوض: عنوان جدول",
+  merged_cell:"مرفوض: خلية مدمجة", old_text_does_not_match:"مرفوض: النص الحالي مختلف", numbers_would_change:"مرفوض: يغيّر الأرقام",
+  complex_paragraph:"مرفوض: فقرة مركبة", no_such_place:"مرفوض: الموضع غير موجود", row_does_not_exist:"مرفوض: الصف غير موجود"}
+};
+let lang = navigator.language.startsWith("en") ? "en" : "ar";
+let state = null, shown = "", chosen = new Set(), sending = false;
+const $ = id => document.getElementById(id);
+const t = key => WORDS[lang][key] || key;
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
+
+function language() {
+  document.documentElement.lang = lang; document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-t]").forEach(e => e.textContent = t(e.dataset.t));
+  document.querySelectorAll("[data-p]").forEach(e => e.placeholder = t(e.dataset.p));
+  $("lang").textContent = t("lang"); shown = ""; render();
+}
+
+async function call(path, body, raw) {
+  const options = {headers: {"X-Token": TOKEN}};
+  if (body !== undefined) { options.method = "POST"; options.body = raw ? body : JSON.stringify(body); }
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.status);
+  return data;
+}
+
+async function act(path, body, raw) {
+  if (sending) return false;
+  sending = true;
+  try { state = await call(path, body, raw); render(); return true; }
+  catch (e) { showError(e.message); return false; }
+  finally { sending = false; }
+}
+
+function showError(text) { $("error").hidden = !text; $("error").textContent = text ? t("stopped") + text : ""; }
+
+function render() {
+  if (!state) return;
+  const key = JSON.stringify(state) + lang;
+  if (key === shown) return;
+  shown = key;
+  showError(state.error);
+  $("working").hidden = !state.busy;
+  $("status").textContent = WORDS[lang][state.status] || state.status;
+  for (const id of ["prepare", "send", "propose"]) $(id).disabled = state.busy;
+  $("names").textContent = state.files.join(" · ");
+  $("setup").hidden = state.approved;
+  $("talk").hidden = !state.ready;
+  $("propose").hidden = !state.approved || !state.documents.some(d => /\.(xlsx|docx|pptx)$/i.test(d.name));
+
+  const m = $("manifest");
+  m.hidden = !state.ready || state.approved;
+  m.replaceChildren(el("h2", t("willSend")));
+  const list = el("ul");
+  state.documents.forEach(d => list.append(el("li", `${d.name}: ${d.chars.toLocaleString("en")} ${t("chars")}`)));
+  state.images.forEach(i => list.append(el("li", `${i} (${t("image")})`)));
+  if (!state.documents.length && !state.images.length) list.append(el("li", t("nothing")));
+  m.append(list);
+  if (state.documents.length) m.append(el("p", t("whole")));
+  state.notes.forEach(n => m.append(el("p", n)));
+  state.money.forEach(x => m.append(el("p", (x.state === "ok" ? t("ok") : t("warn")) + x.detail)));
+
+  $("chat").replaceChildren(...(state.approved ? state.history : []).map(h => {
+    const box = el("div", undefined, "msg " + h.who);
+    const body = el("span", h.text); body.dir = "auto";
+    box.append(el("b", h.who === "Human" ? t("Human") : h.who), body);
+    return box;
+  }));
+
+  const p = $("proposals");
+  p.hidden = !state.result;
+  p.replaceChildren();
+  if (state.result === "none") p.append(el("p", t("none")));
+  if (state.changes.length) {
+    p.append(el("h2", t("pick")));
+    state.changes.forEach(c => {
+      const row = el("label", undefined, "change"), box = el("input"), text = el("div");
+      box.type = "checkbox"; box.checked = chosen.has(c.id);
+      box.addEventListener("change", () => box.checked ? chosen.add(c.id) : chosen.delete(c.id));
+      const before = el("del", c.old), after = el("ins", c.new);
+      before.dir = after.dir = "auto";
+      text.append(el("small", `${c.file} · ${c.where}${c.verdict ? " · " + t(c.verdict) : ""}`), el("br"),
+                  before, el("br"), after, el("br"), el("small", c.reason));
+      row.append(box, text); p.append(row);
+    });
+    const go = el("button", t("apply"), "go"); go.type = "button"; go.disabled = state.busy;
+    go.addEventListener("click", () => act("/api/apply", {ids: [...chosen]}));
+    const row = el("div", undefined, "row"); row.append(go); p.append(row);
+  }
+  if (state.outputs.length) {
+    p.append(el("p", t("saved")));
+    state.outputs.forEach(name => {
+      const b = el("button", "⬇ " + name); b.type = "button";
+      b.addEventListener("click", () => { location.href = `/api/file?t=${encodeURIComponent(TOKEN)}&name=${encodeURIComponent(name)}`; });
+      p.append(b, " ");
+    });
+  }
+}
+
+async function upload(files) {
+  for (const file of files) {
+    if (!await act("/api/upload?name=" + encodeURIComponent(file.name), file, true)) break;
+  }
+  $("files").value = "";
+}
+
+$("lang").addEventListener("click", () => { lang = lang === "ar" ? "en" : "ar"; language(); });
+$("reset").addEventListener("click", async () => { if (await act("/api/reset", {})) { chosen.clear(); $("task").value = $("message").value = ""; } });
+$("files").addEventListener("change", e => upload([...e.target.files]));
+for (const type of ["dragenter", "dragover", "dragleave", "drop"]) $("drop").addEventListener(type, e => {
+  e.preventDefault(); $("drop").classList.toggle("over", type === "dragenter" || type === "dragover");
+  if (type === "drop") upload([...e.dataTransfer.files]);
+});
+$("prepare").addEventListener("click", () => act("/api/prepare", {task: $("task").value, protect: $("protect").value, pictures: $("pictures").checked, allow_paid: $("paid").checked}));
+$("send").addEventListener("click", async () => { if (await act("/api/round", {message: $("message").value})) $("message").value = ""; });
+$("propose").addEventListener("click", () => { chosen.clear(); act("/api/propose", {}); });
+$("stop").addEventListener("click", () => { sending = false; act("/api/stop", {}); });
+language();
+setInterval(async () => { if (sending) return; try { state = await call("/api/state"); render(); } catch (e) { showError(e.message); shown = ""; } }, 1000);
+</script>
+</body>
+</html>

@@ -54,6 +54,11 @@
 !/chat.py
 !/Open Group Chat.command
 !/tests/test_chat.py
+!/office.py
+!/web.py
+!/web.html
+!/tests/test_office.py
+!/tests/test_web.py
 
 # Keep these excluded even if a directory is opened up later.
 .route-assistant-chatgpt/

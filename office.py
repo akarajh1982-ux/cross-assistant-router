@@ -354,14 +354,16 @@ def _splice(data, edits):
     return data
 
 
-_UNIT = (r"(?:[%٪$€£]|(?:SAR|USD|AED|EUR|GBP|million|billion|thousand|days?|weeks?|months?|years?|hours?|"
-         r"ريال|دولار|درهم|مليون|مليار|ألف|يوم|أيام|أسبوع|أسابيع|شهر|أشهر|سنة|سنوات|ساعة)(?!\w))")
-_NUMBER = re.compile(r"(?:(?<![\w.])[-−+]\s?)?(?:(?:[$€£]|(?:SAR|USD|AED|EUR|GBP)\s?))?"
-                     r"\d+(?:[.,:/\-]\d+)*(?:\s?" + _UNIT + ")?", re.IGNORECASE)
+# A figure is its sign, currency, digits and the word that follows ("30 days", "5 million USD"),
+# so none of those can silently change. Deliberately strict: some harmless rewording is refused too.
+_CURRENCY = r"(?:[$€£]|SAR|USD|AED|EUR|GBP|ريال|دولار|درهم)"
+_SCALE = r"(?:thousand|million|billion|ألف|مليون|مليار)"
+_NUMBER = re.compile(rf"(?:(?<![\w])[-−+]\s?)?(?:{_CURRENCY}\s?)?(?:\d+(?:[.,:/\-]\d+)*|(?<!\w)\.\d+)"
+                     rf"(?:\s?(?:[%٪$€£]|{_SCALE}\s+[^\W\d_]+|[^\W\d_]+))?", re.IGNORECASE)
 
 
 def _numbers(text):
-    """Figures in reading order, with sign, currency and unit, so none of those can silently change."""
+    """Figures in reading order."""
     return [re.sub(r"\s", "", match).casefold() for match in _NUMBER.findall(text)]
 
 
@@ -400,6 +402,8 @@ def _paragraph_edit(data, spans, number, old, new):
                              "hyperlink", "hlinkClick", "footnoteReference", "endnoteReference")):
         raise Refused("complex_paragraph")
     texts = _inside(spans, node, ("t",))
+    if not texts:
+        raise Refused("complex_paragraph")
     if len({_format(data, spans, run) for run in _inside(spans, node, ("r",))
             if _inside(spans, run, ("t",))}) > 1:
         raise Refused("mixed_formatting")
@@ -453,7 +457,8 @@ def _cell_edit(data, spans, cells, reference, old, new, words, tables, merged, r
     column, row = _split_reference(reference)
     existing = next((c for c in cells if c[0] == reference), None)
     value, formula, kind = existing[1:4] if existing else ("", None, None)
-    if formula is not None:
+    spread = [_box(s[5]["ref"]) for s in spans if s[0] == "f" and s[5].get("ref")]
+    if formula is not None or any(c1 <= column <= c2 and r1 <= row <= r2 for c1, r1, c2, r2 in spread):
         raise Refused("formula")
     if value and kind not in ("s", "str", "inlineStr"):
         raise Refused("number_or_date")
@@ -506,7 +511,7 @@ def _recalculate(data):
     node = next((s for s in spans if s[0] == "calcPr"), None)
     if node:
         tag = data[node[1]:node[3]]
-        tag = re.sub(rb"""\sfullCalcOnLoad=("[^"]*"|'[^']*')""", b"", tag)
+        tag = re.sub(rb"""\s(?:fullCalcOnLoad|calcMode)=("[^"]*"|'[^']*')""", b"", tag)  # default is automatic
         cut = -2 if tag.endswith(b"/>") else -1
         return _splice(data, [(node[1], node[3], tag[:cut] + b' fullCalcOnLoad="1"' + tag[cut:])])
     # calcPr belongs right after sheets, external references and defined names.

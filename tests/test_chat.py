@@ -93,7 +93,7 @@ class ChatTests(unittest.TestCase):
         status, said = self.room("Review this", "y", "/stop", args=[str(image)])
         self.assertEqual(status, 0, said)
         self.assertIn("seen draft-4821 images=1", said)
-        saved = next((self.temp / "GroupChat").iterdir()).read_text()
+        saved = next((self.temp / "GroupChat").glob("*/conversation.md")).read_text()
         self.assertIn("## ChatGPT", saved)
         self.assertIn("## Claude", saved)
 

@@ -13,7 +13,6 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 from urllib.parse import parse_qs, quote, urlsplit
 import webbrowser
 
@@ -46,6 +45,7 @@ class Room:
         self.paths, self.documents, self.images, self.notes = [], [], [], []
         self.history, self.changes, self.outputs, self.money = [], [], [], []
         self.busy, self.error, self.status, self.result = False, "", "", ""
+        self.next_id = getattr(self, "next_id", 0)
         self.ready = self.approved = False
         self.protect, self.output = [], None
 
@@ -77,7 +77,7 @@ class Room:
             if len(self.paths) >= MAX_FILES:
                 raise Stop(f"Attach at most {MAX_FILES} files.")
             path = Path(self.folder.name) / "files" / name
-            if path in self.paths:
+            if name.casefold() in (p.name.casefold() for p in self.paths):
                 raise Stop("A file with that name is already attached.")
             path.write_bytes(data)
             self.paths.append(path)
@@ -164,7 +164,9 @@ class Room:
             with self.lock:
                 if generation != self.generation:
                     return
-                self.changes = [dict(change, id=i) for i, change in enumerate(found)]
+                # Ids never repeat, so a selection made on an older list (another tab) matches nothing.
+                self.changes = [dict(change, id=self.next_id + i) for i, change in enumerate(found)]
+                self.next_id += len(found)
                 self.result = "proposed" if found else "none"
 
         self._start("proposing", work)
@@ -203,8 +205,7 @@ class Room:
 
     def _output(self):
         if not self.output:
-            self.output = Path.home() / "GroupChat" / time.strftime("%Y-%m-%d-%H%M%S")
-            self.output.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.output = chat.new_folder()
         return self.output
 
     def _save(self):
@@ -214,9 +215,10 @@ class Room:
         with self.lock:
             self.busy, self.status, self.error = True, status, ""
             generation = self.generation
+            since = chat.epoch()
 
         def run():
-            chat.begin()
+            chat.begin(since)
             error = ""
             try:
                 work()

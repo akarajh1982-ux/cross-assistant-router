@@ -104,7 +104,8 @@ class OfficeTests(unittest.TestCase):
     def test_figures_cannot_change_sign_unit_order_or_date(self):
         for old, new in (("-5%", "5%"), ("2026-03-04", "2026-04-03"), ("Discount 20%", "Discount 20"),
                          ("Budget 100, target 200", "Budget 200, target 100"), ("30 days", "30 months"),
-                         ("SAR 5", "USD 5"), ("5 مليون", "5 مليار")):
+                         ("SAR 5", "USD 5"), ("5 مليون", "5 مليار"), ("5 kg", "5 lb"),
+                         ("5 million USD", "5 million EUR"), ("-.5", ".5")):
             with self.subTest(old=old), self.assertRaises(office.Refused):
                 office._check_text(old, new, old)
         office._check_text("Pay 30 days after SAR 5 invoice", "Payment: 30 days after the SAR 5 invoice.",

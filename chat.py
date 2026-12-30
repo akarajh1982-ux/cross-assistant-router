@@ -69,9 +69,13 @@ _EPOCH = 0
 _MINE = threading.local()
 
 
-def begin():
-    """Call in the thread that is about to talk to the assistants."""
-    _MINE.epoch = _EPOCH
+def epoch():
+    return _EPOCH
+
+
+def begin(since=None):
+    """Call in the thread that is about to talk to the assistants. Pass epoch() taken when it was asked for."""
+    _MINE.epoch = _EPOCH if since is None else since
 
 
 def cancel():
@@ -337,7 +341,7 @@ def improve(paths, changes, folder, protect=()):
         if not mine:
             continue
         number, target = 1, Path(folder) / f"{path.stem} (improved){path.suffix}"
-        while target.exists():
+        while target.exists() or (Path(folder) / f"{target.name} (changes).md").exists():
             number += 1
             target = Path(folder) / f"{path.stem} (improved {number}){path.suffix}"
         good, bad = office.apply(path, target, mine, protect)
@@ -347,6 +351,21 @@ def improve(paths, changes, folder, protect=()):
         applied += good
         refused += bad
     return written, applied, refused
+
+
+def new_folder():
+    """A folder of its own for this conversation under ~/GroupChat."""
+    root = Path.home() / "GroupChat"
+    root.mkdir(mode=0o700, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d-%H%M%S")
+    for number in range(1, 1000):
+        folder = root / (stamp if number == 1 else f"{stamp}-{number}")
+        try:
+            folder.mkdir(mode=0o700)
+            return folder
+        except FileExistsError:
+            continue
+    raise Stop("Could not create a folder in GroupChat.")
 
 
 def save(path, history):
@@ -419,10 +438,8 @@ def session(task, paths, pictures, args, models, ask, say):
         say("Nothing was sent.")
         return 0
     confirm_money(ask, say)
-    folder = Path.home() / "GroupChat"
-    folder.mkdir(mode=0o700, exist_ok=True)
-    stamp = time.strftime("%Y-%m-%d-%H%M%S")
-    transcript = folder / (stamp + ".md")
+    folder = new_folder()
+    transcript = folder / "conversation.md"
     history = [("Human", task)]
     rounds = args.rounds
     while True:
@@ -451,10 +468,8 @@ def session(task, paths, pictures, args, models, ask, say):
                 changes[int(n) - 1] for n in pick.replace(",", " ").split()
                 if n.isdigit() and 0 < int(n) <= len(changes)]
             if chosen:
-                out = folder / stamp
-                out.mkdir(mode=0o700, exist_ok=True)
-                written, applied, refused = improve(paths, chosen, out, args.protect)
-                say(f"{len(applied)} applied, {len(refused)} refused. Files are in {out}")
+                written, applied, refused = improve(paths, chosen, folder, args.protect)
+                say(f"{len(applied)} applied, {len(refused)} refused. Files are in {folder}")
         elif message:
             history.append(("Human", message))
 

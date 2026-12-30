@@ -131,7 +131,7 @@ function render() {
   showError(state.error);
   $("working").hidden = !state.busy;
   $("status").textContent = WORDS[lang][state.status] || state.status;
-  for (const id of ["prepare", "send", "propose"]) $(id).disabled = state.busy;
+  for (const id of ["prepare", "send", "propose", "task", "protect", "pictures", "paid", "files"]) $(id).disabled = state.busy;
   $("names").textContent = state.files.join(" · ");
   $("setup").hidden = state.approved;
   $("talk").hidden = !state.ready;

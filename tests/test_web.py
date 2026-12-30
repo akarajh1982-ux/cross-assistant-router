@@ -71,7 +71,7 @@ class WebTests(unittest.TestCase):
         self.call("/api/propose", {})
         state = self.wait()
         self.assertEqual(len(state["changes"]), 1, state["error"])
-        state = json.loads(self.call("/api/apply", {"ids": [0]})[1])
+        state = json.loads(self.call("/api/apply", {"ids": [state["changes"][0]["id"]]})[1])
         self.assertEqual(state["changes"][0]["verdict"], "applied")
         name = state["outputs"][0]
         status, data = self.call("/api/file?name=" + name.replace(" ", "%20"))
